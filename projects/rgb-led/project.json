@@ -5,5 +5,9 @@
   "boards": [
     "m5stack/stackchan"
   ],
-  "upstream": "https://github.com/m5stack/StackChan-BSP/blob/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0/examples/RGB_LED/RGB_LED.ino"
+  "upstream": "https://github.com/m5stack/StackChan-BSP/blob/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0/examples/RGB_LED/RGB_LED.ino",
+  "tags": [
+    "example"
+  ],
+  "author_id": "m5stack"
 }
