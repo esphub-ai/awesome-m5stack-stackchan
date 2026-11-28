@@ -4,15 +4,15 @@ EspHub projects and firmware examples for **M5Stack StackChan** (`m5stack/stackc
 
 ## Supported Boards
 
-| Board ID | Model | SoC | Flash | `m5_board_id` |
-|---|---|---|---|---|
-| `m5stack/stackchan` | M5Stack StackChan | `esp32s3` | 16 MB (Quad) | `27` |
+| Board ID | Model | SoC | Flash | PSRAM | `m5_board_id` |
+|---|---|---|---|---|---|
+| `m5stack/stackchan` | M5Stack StackChan | `esp32s3` | 16 MB (Quad) | Quad | `27` |
 
 ## Projects
 
 | Slug | Name | Boards | EspHub Project ID |
 |---|---|---|---|
-| `rgb-led` | StackChan RGB LED | `m5stack/stackchan` | `70adb659-8759-4b4c-b1ab-83ccf287163b` |
+| `xiaozhi` | Xiaozhi AI Assistant | `m5stack/stackchan` | `19430c22-5861-4369-9269-62e61e6401f8` |
 
 ## Local Validation & Build
 
