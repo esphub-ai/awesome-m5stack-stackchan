@@ -1,0 +1,3 @@
+dependencies:
+  xiaozhi_stackchan:
+    path: "${EH_PROJECT_DIR}/xiaozhi_stackchan"

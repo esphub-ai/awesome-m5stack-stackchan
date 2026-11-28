@@ -37,6 +37,7 @@ BOARDS = {
         "soc": "esp32s3",
         "flash_mb": 16,
         "flash_bus": "quad",
+        "psram": "quad",
         "m5_board_id": 27,
     }
 }
@@ -201,6 +202,8 @@ def build_project(
             defaults.write("CONFIG_SPIRAM=y\nCONFIG_SPIRAM_USE_MALLOC=y\n")
             if board["psram"] == "octal":
                 defaults.write("CONFIG_SPIRAM_MODE_OCT=y\n")
+            elif board["psram"] == "quad":
+                defaults.write("CONFIG_SPIRAM_MODE_QUAD=y\n")
 
     dependencies = project_dir / "idf_component.yml"
     if "m5_board_id" in board and not dependencies.is_file():
