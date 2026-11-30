@@ -21,3 +21,7 @@ npm run validate
 npm test
 python3 scripts/build.py --all --out dist
 ```
+
+## Return to EspHub Bootloader
+
+For an in-app **Return to EspHub Bootloader** action, include `eh_agent.h` and call `eh_enter_bootloader()` after `eh_agent_start()` succeeds. The device restarts on success. If the call returns an error, report it in the application.
