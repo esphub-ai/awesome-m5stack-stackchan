@@ -1,0 +1,3 @@
+dependencies:
+  stackchan_factory:
+    path: "${EH_PROJECT_DIR}/stackchan_factory"

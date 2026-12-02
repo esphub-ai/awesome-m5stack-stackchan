@@ -1,0 +1,126 @@
+diff --git a/firmware/main/apps/app_app_center/app_app_center.cpp b/firmware/main/apps/app_app_center/app_app_center.cpp
+index 5719d8a..e5cb1fa 100644
+--- a/firmware/main/apps/app_app_center/app_app_center.cpp
++++ b/firmware/main/apps/app_app_center/app_app_center.cpp
+@@ -69,12 +69,17 @@ void AppAppCenter::onOpen()
+ void AppAppCenter::onRunning()
+ {
+     if (_launch_requested) {
++        _launch_requested = false;
+         GetHAL().launchApp(_app_list[_selected_index].firmwareUrl, [&](int percent) {
+             LvglLockGuard lock;
+             if (_app_install_page) {
+                 _app_install_page->setProgress(percent);
+             }
+         });
++        LvglLockGuard lock;
++        _app_install_page.reset();
++        _app_list_page = std::make_unique<view::AppListPage>(_app_list);
++        view::pop_a_toast("App installs are managed by EspHub", view::ToastType::Warning, 4000);
+     }
+ 
+     LvglLockGuard lock;
+diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
+index 3ca8a14..38c2fb6 100644
+--- a/firmware/main/hal/hal.cpp
++++ b/firmware/main/hal/hal.cpp
+@@ -4,9 +4,12 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #include "hal.h"
++#include <cstring>
++#include <eh_agent.h>
+ #include <memory>
+ #include <mooncake_log.h>
+ #include <nvs_flash.h>
++#include <ssid_manager.h>
+ 
+ static std::unique_ptr<Hal> _hal_instance;
+ static const std::string_view _tag = "HAL";
+@@ -24,13 +27,30 @@ void Hal::init()
+ {
+     mclog::tagInfo(_tag, "init");
+ 
+-    // Initialize NVS
+-    esp_err_t ret = nvs_flash_init();
+-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+-        ESP_ERROR_CHECK(nvs_flash_erase());
+-        ret = nvs_flash_init();
++    // EspHub already initialized NVS; never erase shared NVS on init error.
++    ESP_ERROR_CHECK(nvs_flash_init());
++
++    // Import Wi-Fi credentials saved by EspHub into SsidManager (MRU last so it lands at index 0).
++    eh_wifi_config_t nets[EH_WIFI_MAX];
++    int n     = eh_wifi_list(nets, EH_WIFI_MAX);
++    int count = n < EH_WIFI_MAX ? n : EH_WIFI_MAX;
++    auto& ssid_manager = SsidManager::GetInstance();
++    for (int i = count - 1; i >= 0; i--) {
++        if (nets[i].ssid[0] == '\0') {
++            continue;
++        }
++        bool exists = false;
++        for (const auto& item : ssid_manager.GetSsidList()) {
++            if (item.ssid == nets[i].ssid && item.password == nets[i].password) {
++                exists = true;
++                break;
++            }
++        }
++        if (!exists) {
++            ssid_manager.AddSsid(nets[i].ssid, nets[i].password);
++        }
+     }
+-    ESP_ERROR_CHECK(ret);
++    std::memset(nets, 0, sizeof(nets));
+ 
+     xiaozhi_board_init();
+     xiaozhi_mcp_init();
+diff --git a/firmware/main/hal/hal_ota.cpp b/firmware/main/hal/hal_ota.cpp
+index 01862d9..adbb466 100644
+--- a/firmware/main/hal/hal_ota.cpp
++++ b/firmware/main/hal/hal_ota.cpp
+@@ -13,6 +13,11 @@ static const std::string_view _tag = "HAL-OTA";
+ 
+ bool Hal::updateFirmware(std::function<void(std::string_view)> onLog)
+ {
++    mclog::tagWarn(_tag, "skipping upstream OTA; firmware updates are managed by EspHub");
++    if (onLog) {
++        onLog("Updates are managed by EspHub");
++    }
++    return false;
+     onLog("Checking firmware updates...");
+ 
+     Ota ota;
+diff --git a/firmware/main/hal/utils/ota/ota.c b/firmware/main/hal/utils/ota/ota.c
+index ef86a6f..8b12bad 100644
+--- a/firmware/main/hal/utils/ota/ota.c
++++ b/firmware/main/hal/utils/ota/ota.c
+@@ -10,6 +10,7 @@
+ #include "ota.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
++#include "esp_idf_version.h"
+ #include "esp_system.h"
+ #include "esp_event.h"
+ #include "esp_log.h"
+@@ -58,9 +59,11 @@ static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
+         case HTTP_EVENT_HEADER_SENT:
+             ESP_LOGD(TAG, "HTTP_EVENT_HEADER_SENT");
+             break;
++#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+         case HTTP_EVENT_ON_HEADERS_COMPLETE:
+         case HTTP_EVENT_ON_STATUS_CODE:
+             break;
++#endif
+         case HTTP_EVENT_ON_HEADER:
+             ESP_LOGD(TAG, "HTTP_EVENT_ON_HEADER");
+             break;
+@@ -129,6 +132,9 @@ esp_err_t my_esp_https_ota(const esp_https_ota_config_t *ota_config, void (*on_p
+ 
+ void start_ota_update(const char *url, void (*on_progress)(int progress))
+ {
++    ESP_LOGW(TAG, "Skipping App Center OTA (%s); firmware updates are managed by EspHub", url ? url : "");
++    (void)on_progress;
++    return;
+     ESP_LOGI(TAG, "Starting OTA example task");
+ #ifdef CONFIG_EXAMPLE_FIRMWARE_UPGRADE_BIND_IF
+     esp_netif_t *netif = get_example_netif_from_desc(bind_interface_name);

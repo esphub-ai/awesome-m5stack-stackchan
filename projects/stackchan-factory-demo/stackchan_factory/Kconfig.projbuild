@@ -1,0 +1,243 @@
+menu "StackChan Server"
+
+config STACKCHAN_SERVER_URL
+    string "StackChan server base URL"
+    default "http://47.113.125.164:12800"
+    help
+        Base URL (scheme + host + port, no trailing slash) of the StackChan backend.
+
+endmenu
+
+menu "Xiaozhi Assistant"
+
+config OTA_URL
+    string "Default OTA URL"
+    default "https://api.tenclass.net/xiaozhi/ota/"
+
+choice
+    prompt "Flash Assets"
+    default FLASH_DEFAULT_ASSETS
+    config FLASH_NONE_ASSETS
+        bool "Do not flash assets"
+    config FLASH_DEFAULT_ASSETS
+        bool "Flash Default Assets"
+    config FLASH_CUSTOM_ASSETS
+        bool "Flash Custom Assets"
+    config FLASH_EXPRESSION_ASSETS
+        bool "Flash Emote Assets"
+        depends on USE_EMOTE_MESSAGE_STYLE
+endchoice
+
+config CUSTOM_ASSETS_FILE
+    depends on FLASH_CUSTOM_ASSETS
+    string "Custom Assets File"
+    default "assets.bin"
+
+choice
+    prompt "Default Language"
+    default LANGUAGE_EN_US
+    config LANGUAGE_ZH_CN
+        bool "Chinese"
+    config LANGUAGE_ZH_TW
+        bool "Chinese Traditional"
+    config LANGUAGE_EN_US
+        bool "English"
+    config LANGUAGE_JA_JP
+        bool "Japanese"
+endchoice
+
+choice BOARD_TYPE
+    prompt "Target Board"
+    default BOARD_TYPE_M5STACK_STACK_CHAN
+    config BOARD_TYPE_M5STACK_STACK_CHAN
+        bool "M5Stack StackChan"
+endchoice
+
+choice DISPLAY_STYLE
+    prompt "Select display style"
+    default USE_DEFAULT_MESSAGE_STYLE
+    config USE_DEFAULT_MESSAGE_STYLE
+        bool "Enable default message style"
+    config USE_WECHAT_MESSAGE_STYLE
+        bool "Enable WeChat Message Style"
+    config USE_EMOTE_MESSAGE_STYLE
+        bool "Emote animation style"
+endchoice
+
+config USE_MULTILINE_CHAT_MESSAGE
+    bool "Use multiline chat message display"
+    depends on USE_DEFAULT_MESSAGE_STYLE
+    default n
+
+choice WAKE_WORD_TYPE
+    prompt "Wake Word Implementation Type"
+    default USE_AFE_WAKE_WORD if IDF_TARGET_ESP32S3 && SPIRAM
+    default WAKE_WORD_DISABLED
+    config WAKE_WORD_DISABLED
+        bool "Disabled"
+    config USE_ESP_WAKE_WORD
+        bool "Wakenet model without AFE"
+    config USE_AFE_WAKE_WORD
+        bool "Wakenet model with AFE"
+    config USE_CUSTOM_WAKE_WORD
+        bool "Multinet model (Custom Wake Word)"
+endchoice
+
+config CUSTOM_WAKE_WORD
+    string "Custom Wake Word"
+    default "xiao tu dou"
+    depends on USE_CUSTOM_WAKE_WORD
+
+config CUSTOM_WAKE_WORD_DISPLAY
+    string "Custom Wake Word Display"
+    default "小土豆"
+    depends on USE_CUSTOM_WAKE_WORD
+
+config CUSTOM_WAKE_WORD_THRESHOLD
+    int "Custom Wake Word Threshold (%)"
+    default 20
+    range 1 99
+    depends on USE_CUSTOM_WAKE_WORD
+
+config SEND_WAKE_WORD_DATA
+    bool "Send Wake Word Data"
+    default n
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD
+
+config WAKE_WORD_DETECTION_IN_LISTENING
+    bool "Enable Wake Word Detection in Listening Mode"
+    default n
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD
+
+config USE_AUDIO_PROCESSOR
+    bool "Enable AFE Audio Processing"
+    default y
+
+config USE_DEVICE_AEC
+    bool "Enable Device-Side AEC"
+    default n
+    depends on USE_AUDIO_PROCESSOR
+
+config USE_SERVER_AEC
+    bool "Enable Server-Side AEC"
+    default n
+    depends on USE_AUDIO_PROCESSOR
+
+config USE_AUDIO_DEBUGGER
+    bool "Enable Audio Debugger"
+    default n
+
+config AUDIO_DEBUG_UDP_SERVER
+    string "Audio Debug UDP Server Address"
+    default "192.168.2.100:8000"
+    depends on USE_AUDIO_DEBUGGER
+
+config USE_HOTSPOT_WIFI_PROVISIONING
+    bool "Hotspot WiFi Provisioning"
+    default n
+
+config USE_ESP_BLUFI_WIFI_PROVISIONING
+    bool "ESP-BluFi WiFi Provisioning"
+    default n
+
+config RECEIVE_CUSTOM_MESSAGE
+    bool "Enable Custom Message Reception"
+    default n
+
+config XIAOZHI_CAMERA_MIRROR_CONFIGURED
+    bool "Override camera mirror settings"
+    default n
+
+config XIAOZHI_CAMERA_HMIRROR
+    bool "Mirror Camera Horizontally"
+    default n
+    depends on XIAOZHI_CAMERA_MIRROR_CONFIGURED
+
+config XIAOZHI_CAMERA_VFLIP
+    bool "Mirror Camera Vertically"
+    default n
+    depends on XIAOZHI_CAMERA_MIRROR_CONFIGURED
+
+config XIAOZHI_CAMERA_ALLOW_JPEG_INPUT
+    bool "Allow JPEG Input"
+    default n
+
+config XIAOZHI_ENABLE_HARDWARE_JPEG_ENCODER
+    bool "Enable Hardware JPEG Encoder"
+    default n
+
+config XIAOZHI_ENABLE_HARDWARE_JPEG_DECODER
+    bool "Enable Hardware JPEG Decoder"
+    default n
+
+config XIAOZHI_ENABLE_CAMERA_DEBUG_MODE
+    bool "Enable Camera Debug Mode"
+    default n
+
+config XIAOZHI_ENABLE_CAMERA_ENDIANNESS_SWAP
+    bool "Enable software camera buffer endianness swapping"
+    default n
+
+config XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
+    bool "Enable Camera Image Rotation"
+    default n
+
+endmenu
+
+menu "BLE prph Configuration"
+
+choice EXAMPLE_USE_IO_TYPE
+    prompt "I/O Capability"
+    default BLE_SM_IO_CAP_NO_IO
+    config BLE_SM_IO_CAP_DISP_ONLY
+        bool "DISPLAY ONLY"
+    config BLE_SM_IO_CAP_DISP_YES_NO
+        bool "DISPLAY YESNO"
+    config BLE_SM_IO_CAP_KEYBOARD_ONLY
+        bool "KEYBOARD ONLY"
+    config BLE_SM_IO_CAP_NO_IO
+        bool "Just works"
+    config BLE_SM_IO_CAP_KEYBOARD_DISP
+        bool "Both KEYBOARD & DISPLAY"
+endchoice
+
+config EXAMPLE_IO_TYPE
+    int
+    default 0 if BLE_SM_IO_CAP_DISP_ONLY
+    default 1 if BLE_SM_IO_CAP_DISP_YES_NO
+    default 2 if BLE_SM_IO_CAP_KEYBOARD_ONLY
+    default 3 if BLE_SM_IO_CAP_NO_IO
+    default 4 if BLE_SM_IO_CAP_KEYBOARD_DISP
+
+config EXAMPLE_BONDING
+    bool "Use Bonding"
+    default n
+
+config EXAMPLE_MITM
+    bool "MITM security"
+    default n
+
+config EXAMPLE_USE_SC
+    bool "Use Secure Connection feature"
+    depends on BT_NIMBLE_SM_SC
+    default n
+
+config EXAMPLE_EXTENDED_ADV
+    bool "Enable Extended Adv"
+    depends on SOC_BLE_50_SUPPORTED && BT_NIMBLE_50_FEATURE_SUPPORT
+    default y if SOC_ESP_NIMBLE_CONTROLLER
+    select BT_NIMBLE_EXT_ADV
+
+config EXAMPLE_RANDOM_ADDR
+    bool "Advertise RANDOM Address"
+    default n
+
+config EXAMPLE_ENCRYPTION
+    bool "Enable Link Encryption"
+    default n
+
+config EXAMPLE_RESOLVE_PEER_ADDR
+    bool "Enable resolving peer address"
+    default n
+
+endmenu
