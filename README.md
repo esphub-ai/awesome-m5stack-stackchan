@@ -13,7 +13,7 @@ EspHub projects and firmware examples for **M5Stack StackChan** (`m5stack/stackc
 | Slug | Name | Boards | EspHub Project ID |
 |---|---|---|---|
 | `stackchan-factory-demo` | StackChan Factory Firmware | `m5stack/stackchan` | `b0b6c545-4fde-46ff-9581-26d90eec5d39` |
-| `xiaozhi` | Xiaozhi AI Assistant | `m5stack/stackchan` | `19430c22-5861-4369-9269-62e61e6401f8` |
+| `xiaozhi` | Xiaozhi AI Assistant | `m5stack/stackchan` | `a75642a4-3cf4-4cd9-aace-cf740ed79418` |
 
 ## Local Validation & Build
 

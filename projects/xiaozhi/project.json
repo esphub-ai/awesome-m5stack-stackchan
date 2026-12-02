@@ -1,5 +1,5 @@
 {
-  "id": "19430c22-5861-4369-9269-62e61e6401f8",
+  "id": "a75642a4-3cf4-4cd9-aace-cf740ed79418",
   "name": "Xiaozhi AI Assistant",
   "description": "EspHub port of 78/xiaozhi-esp32 (commit 9f0dafb2) for M5Stack StackChan. Run the Xiaozhi AI voice assistant on M5Stack StackChan with ILI9342C display, AW88298/ES7210 audio, GC0308 camera, AXP2101 power management, and Feetech SCS0009 servo neck control.",
   "boards": [
@@ -19,5 +19,6 @@
     {
       "file": "images/screen3.png"
     }
-  ]
+  ],
+  "sync_metadata": false
 }
