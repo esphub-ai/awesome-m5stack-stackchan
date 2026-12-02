@@ -1,0 +1,28 @@
+{
+  "id": "b0b6c545-4fde-46ff-9581-26d90eec5d39",
+  "name": "StackChan Factory Firmware",
+  "description": "EspHub port of m5stack/StackChan (commit 28b9f0c8) for M5Stack StackChan. Official Mooncake-based desktop robot firmware featuring animated facial expressions, servo neck motion, head touch, IMU, RGB LEDs, and seven built-in apps. Offline modes include the launcher and screensaver, ESP-NOW wireless remote control between StackChan devices, BLE Dance control (via BLE client/mobile app), and Setup hardware tests (servo calibration, microphone, RGB strip, brightness, volume). AI.Agent (Xiaozhi voice assistant), Avatar remote control/video/calls, App Center catalog browsing, and EzData cloud telemetry require Wi-Fi and M5Stack's StackChan World mobile app or cloud backends (firmware OTA is handled by EspHub instead of upstream OTA).",
+  "boards": [
+    "m5stack/stackchan"
+  ],
+  "upstream": "https://github.com/m5stack/StackChan/tree/28b9f0c8bd6acd81cb3c70f1a93c3e373b39d400/firmware",
+  "tags": [
+    "factory"
+  ],
+  "author_id": "m5stack",
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/launcher.png"
+    },
+    {
+      "file": "images/espnow.png"
+    },
+    {
+      "file": "images/setup.png"
+    }
+  ]
+}
