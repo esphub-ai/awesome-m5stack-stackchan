@@ -21,6 +21,9 @@ if(NOT "${_eh_agent_dir_name}" STREQUAL "eh_agent")
 endif()
 
 set(EXTRA_COMPONENT_DIRS "${EH_AGENT_DIR}")
+if(EXISTS "${EH_PROJECT_DIR}/project.cmake")
+    include("${EH_PROJECT_DIR}/project.cmake")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(${EH_APP_NAME})
 
