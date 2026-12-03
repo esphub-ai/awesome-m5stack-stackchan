@@ -1,0 +1,30 @@
+{
+  "id": "4bba8893-f4e9-4dbc-8df8-7314de92c111",
+  "name": "OpenAI Live Voice Assistant",
+  "description": "EspHub port of openai/openai-live-esp32 (commit fdfcc74a) for M5Stack StackChan. Full-duplex OpenAI Live API voice assistant over WebRTC/Opus with pan/tilt servo head tracking, RGB status lighting, front camera snapshots, and live streaming transcripts. Uses EspHub-managed Wi-Fi and stores your OpenAI API key in NVS via http://<device-ip>/ or USB serial (live key sk-...).",
+  "boards": [
+    "m5stack/stackchan"
+  ],
+  "upstream": "https://github.com/openai/openai-live-esp32/tree/fdfcc74afdaaab7c452ad2e7d8f2c62b5a02bd7e/examples/stackchan",
+  "tags": [
+    "ai",
+    "voice"
+  ],
+  "author_id": "esphub",
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/ready.png"
+    },
+    {
+      "file": "images/setup.png"
+    },
+    {
+      "file": "images/usage.png"
+    }
+  ],
+  "sync_metadata": false
+}

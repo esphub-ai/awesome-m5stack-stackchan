@@ -1,0 +1,3 @@
+dependencies:
+  openai_live_stackchan:
+    path: "${EH_PROJECT_DIR}/openai_live_stackchan"
