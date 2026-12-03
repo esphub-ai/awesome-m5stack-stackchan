@@ -12,7 +12,7 @@ EspHub projects and firmware examples for **M5Stack StackChan** (`m5stack/stackc
 
 | Slug | Name | Boards | EspHub Project ID |
 |---|---|---|---|
-| `openai-live` | OpenAI Live Voice Assistant | `m5stack/stackchan` | `00000000-0000-4000-8000-000000000002` |
+| `openai-live` | OpenAI Live Voice Assistant | `m5stack/stackchan` | `4bba8893-f4e9-4dbc-8df8-7314de92c111` |
 | `stackchan-factory-demo` | StackChan Factory Firmware | `m5stack/stackchan` | `b0b6c545-4fde-46ff-9581-26d90eec5d39` |
 | `xiaozhi` | Xiaozhi AI Assistant | `m5stack/stackchan` | `a75642a4-3cf4-4cd9-aace-cf740ed79418` |
 
