@@ -232,62 +232,28 @@ static inline uint16_t pack565(uint8_t r, uint8_t g, uint8_t b, bool swap_be) {
     return c;
 }
 
-static inline void blend_px(uint16_t &dst, uint8_t r, uint8_t g, uint8_t b, float a, bool swap_be) {
-    if (a <= 0.004f) return;
-    if (a >= 0.996f) {
-        dst = pack565(r, g, b, swap_be);
+static inline void blend565_u8(uint16_t &dst, uint8_t r, uint8_t g, uint8_t b,
+                               uint16_t src565, uint32_t a, bool swap_be) {
+    if (a == 0) return;
+    if (a >= 254) {
+        dst = src565;
         return;
     }
     uint16_t p = dst;
     if (swap_be) p = (uint16_t)((p >> 8) | (p << 8));
-    float pr = (float)((p >> 8) & 0xF8);
-    float pg = (float)((p >> 3) & 0xFC);
-    float pb = (float)((p << 3) & 0xF8);
-    uint8_t nr = (uint8_t)clampf(pr + ((float)r - pr) * a, 0.0f, 255.0f);
-    uint8_t ng = (uint8_t)clampf(pg + ((float)g - pg) * a, 0.0f, 255.0f);
-    uint8_t nb = (uint8_t)clampf(pb + ((float)b - pb) * a, 0.0f, 255.0f);
-    dst = pack565(nr, ng, nb, swap_be);
-}
-
-static void draw_aa_circle(uint16_t *fb, int w, int h, float cx, float cy, float rad,
-                           uint8_t r, uint8_t g, uint8_t b, float opacity, bool swap_be) {
-    if (rad <= 0.25f || opacity <= 0.01f) return;
-    int x0 = std::max(0, (int)floorf(cx - rad - 1.5f));
-    int x1 = std::min(w - 1, (int)ceilf(cx + rad + 1.5f));
-    int y0 = std::max(0, (int)floorf(cy - rad - 1.5f));
-    int y1 = std::min(h - 1, (int)ceilf(cy + rad + 1.5f));
-    for (int y = y0; y <= y1; ++y) {
-        float dy = (float)y + 0.5f - cy;
-        uint16_t *row = fb + y * w;
-        for (int x = x0; x <= x1; ++x) {
-            float dx = (float)x + 0.5f - cx;
-            float d = sqrtf(dx * dx + dy * dy) - rad;
-            if (d < 0.75f) {
-                float a = clampf(0.75f - d, 0.0f, 1.0f) * opacity;
-                blend_px(row[x], r, g, b, a, swap_be);
-            }
-        }
-    }
-}
-
-static void draw_aa_capsule(uint16_t *fb, int w, int h, float ax, float ay, float bx, float by,
-                            float rad, uint8_t r, uint8_t g, uint8_t b, float opacity, bool swap_be) {
-    if (rad <= 0.2f || opacity <= 0.01f) return;
-    int x0 = std::max(0, (int)floorf(std::min(ax, bx) - rad - 1.5f));
-    int x1 = std::min(w - 1, (int)ceilf(std::max(ax, bx) + rad + 1.5f));
-    int y0 = std::max(0, (int)floorf(std::min(ay, by) - rad - 1.5f));
-    int y1 = std::min(h - 1, (int)ceilf(std::max(ay, by) + rad + 1.5f));
-    for (int y = y0; y <= y1; ++y) {
-        uint16_t *row = fb + y * w;
-        float py = (float)y + 0.5f;
-        for (int x = x0; x <= x1; ++x) {
-            float d = sd_segment((float)x + 0.5f, py, ax, ay, bx, by, rad);
-            if (d < 0.75f) {
-                float a = clampf(0.75f - d, 0.0f, 1.0f) * opacity;
-                blend_px(row[x], r, g, b, a, swap_be);
-            }
-        }
-    }
+    uint32_t dr = (p >> 11) & 31u;
+    uint32_t dg = (p >> 5) & 63u;
+    uint32_t db = p & 31u;
+    uint32_t sr = (uint32_t)r >> 3;
+    uint32_t sg = (uint32_t)g >> 2;
+    uint32_t sb = (uint32_t)b >> 3;
+    uint32_t ia = 256u - a;
+    uint32_t nr = (sr * a + dr * ia + 128u) >> 8;
+    uint32_t ng = (sg * a + dg * ia + 128u) >> 8;
+    uint32_t nb = (sb * a + db * ia + 128u) >> 8;
+    uint16_t out = (uint16_t)((nr << 11) | (ng << 5) | nb);
+    if (swap_be) out = (uint16_t)((out >> 8) | (out << 8));
+    dst = out;
 }
 
 static inline float sd_rbox(float px, float py, float hx, float hy, float rad) {
@@ -302,7 +268,6 @@ static inline float sd_rbox(float px, float py, float hx, float hy, float rad) {
 }  // namespace
 
 GrokFaceEngine::GrokFaceEngine() {
-    body_cov_ = static_cast<uint8_t *>(malloc((size_t)kWidth * kHeight));
     build_all_shapes();
     init_trails();
 
@@ -339,10 +304,7 @@ GrokFaceEngine::GrokFaceEngine() {
     sp_happy_curve_.init(0.0f, 240.0f, 20.0f);
 }
 
-GrokFaceEngine::~GrokFaceEngine() {
-    free(body_cov_);
-    body_cov_ = nullptr;
-}
+GrokFaceEngine::~GrokFaceEngine() = default;
 
 float GrokFaceEngine::rand_unit() {
     uint32_t x = rng_;
@@ -920,17 +882,77 @@ RgbColor GrokFaceEngine::ambient_rgb() const {
     };
 }
 
-void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool ble_connected, bool wifi_online) const {
+Rect GrokFaceEngine::prepare_frame(bool byte_swap_for_spi, bool ble_connected, bool wifi_online) {
     const ThemeSpec &th = kThemes[theme_];
-    const uint16_t bg565 = pack565(th.bg_r, th.bg_g, th.bg_b, byte_swap_for_spi);
-    for (int i = 0; i < kWidth * kHeight; ++i) fb[i] = bg565;
+    FramePlan &pl = plan_;
+    pl.swap_be = byte_swap_for_spi;
+    pl.bg_r = th.bg_r; pl.bg_g = th.bg_g; pl.bg_b = th.bg_b;
+    pl.body_r = (state_ == grok_ble::EXPR_ALERT) ? 255 : th.body_r;
+    pl.body_g = (state_ == grok_ble::EXPR_ALERT) ? 38  : th.body_g;
+    pl.body_b = (state_ == grok_ble::EXPR_ALERT) ? 60  : th.body_b;
+    pl.eye_r = th.eye_r; pl.eye_g = th.eye_g; pl.eye_b = th.eye_b;
 
-    // Unit-space to screen-space scale (radius 1.0 -> 82 px on 320x240)
+    pl.bg565   = pack565(pl.bg_r, pl.bg_g, pl.bg_b, byte_swap_for_spi);
+    pl.body565 = pack565(pl.body_r, pl.body_g, pl.body_b, byte_swap_for_spi);
+    pl.eye565  = pack565(pl.eye_r, pl.eye_g, pl.eye_b, byte_swap_for_spi);
+    pl.edge_count = 0;
+    pl.circle_count = 0;
+    pl.capsule_count = 0;
+    pl.blush[0].active = pl.blush[1].active = false;
+    pl.eyes[0].active  = pl.eyes[1].active  = false;
+    pl.ble_connected = ble_connected;
+    pl.wifi_online = wifi_online;
+
+    int cur_x0 = kWidth, cur_y0 = kHeight, cur_x1 = 0, cur_y1 = 0;
+    auto expand_bbox = [&](int x0, int y0, int x1, int y1) {
+        if (x0 < cur_x0) cur_x0 = x0;
+        if (y0 < cur_y0) cur_y0 = y0;
+        if (x1 > cur_x1) cur_x1 = x1;
+        if (y1 > cur_y1) cur_y1 = y1;
+    };
+
+    auto push_circle = [&](float cx, float cy, float rad, uint8_t r, uint8_t g, uint8_t b, float opacity) {
+        if (rad <= 0.25f || opacity <= 0.01f || pl.circle_count >= 40) return;
+        int x0 = std::max(0, (int)floorf(cx - rad - 1.5f));
+        int x1 = std::min(kWidth - 1, (int)ceilf(cx + rad + 1.5f));
+        int y0 = std::max(0, (int)floorf(cy - rad - 1.5f));
+        int y1 = std::min(kHeight - 1, (int)ceilf(cy + rad + 1.5f));
+        if (x0 > x1 || y0 > y1) return;
+        CircleDraw &c = pl.circles[pl.circle_count++];
+        c.cx = cx; c.cy = cy; c.r = rad;
+        c.r8 = r; c.g8 = g; c.b8 = b;
+        c.alpha = (uint8_t)clampf(opacity * 255.0f + 0.5f, 0.0f, 255.0f);
+        c.col565 = pack565(r, g, b, byte_swap_for_spi);
+        c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
+        expand_bbox(x0, y0, x1 + 1, y1 + 1);
+    };
+
+    auto push_capsule = [&](float ax, float ay, float bx, float by, float rad,
+                            uint8_t r, uint8_t g, uint8_t b, float opacity, bool front) {
+        if (rad <= 0.2f || opacity <= 0.01f || pl.capsule_count >= 128) return;
+        int x0 = std::max(0, (int)floorf(std::min(ax, bx) - rad - 1.5f));
+        int x1 = std::min(kWidth - 1, (int)ceilf(std::max(ax, bx) + rad + 1.5f));
+        int y0 = std::max(0, (int)floorf(std::min(ay, by) - rad - 1.5f));
+        int y1 = std::min(kHeight - 1, (int)ceilf(std::max(ay, by) + rad + 1.5f));
+        if (x0 > x1 || y0 > y1) return;
+        CapsuleDraw &cp = pl.capsules[pl.capsule_count++];
+        cp.ax = ax; cp.ay = ay; cp.bx = bx; cp.by = by; cp.r = rad;
+        cp.bax = bx - ax; cp.bay = by - ay;
+        float d2 = cp.bax * cp.bax + cp.bay * cp.bay;
+        cp.inv_len2 = d2 > 1e-6f ? (1.0f / d2) : 0.0f;
+        cp.r8 = r; cp.g8 = g; cp.b8 = b;
+        cp.alpha = (uint8_t)clampf(opacity * 255.0f + 0.5f, 0.0f, 255.0f);
+        cp.col565 = pack565(r, g, b, byte_swap_for_spi);
+        cp.front = front;
+        cp.x0 = x0; cp.y0 = y0; cp.x1 = x1; cp.y1 = y1;
+        expand_bbox(x0, y0, x1 + 1, y1 + 1);
+    };
+
+    // Unit-space to screen-space scale (radius 1.0 -> 84 px on 320x240)
     constexpr float kUnitPx = 84.0f;
     const float scr_cx = kWidth * 0.5f;
     const float scr_cy = kHeight * 0.5f;
 
-    // Breathing + typing pulse
     float breathe = (state_ == grok_ble::EXPR_SLEEPING)
                         ? (1.0f + sinf(time_s_ * 1.6f) * 0.032f)
                         : (1.0f + sinf(time_s_ * 2.2f) * 0.015f);
@@ -939,7 +961,6 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
         sc *= 1.0f + 0.25f * sinf(time_s_ * 7.5f - 2.1f);
     }
 
-    // 3D tumble calculation
     bool has_tumble = false;
     float tb_phi = 0.0f, tb_a = 0.0f;
     if (spin_active_) {
@@ -981,17 +1002,43 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
         oy = scr_cy + ry * kUnitPx;
     };
 
-    // Helper to draw back/front half of 3D precessing orbital trails
-    auto draw_trails = [&](bool front_pass) {
-        float tr = clampf(sp_trails_.x, 0.0f, 1.0f);
-        if (tr <= 0.02f) return;
+    // 1. Precompute 72-vertex polygon + edge slopes ONCE per frame (zero divisions per scanline!)
+    float vx[kRingN], vy[kRingN];
+    float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
+    for (int i = 0; i < kRingN; ++i) {
+        body_to_screen(p_[i * 2], p_[i * 2 + 1], vx[i], vy[i]);
+        if (vx[i] < min_x) min_x = vx[i];
+        if (vx[i] > max_x) max_x = vx[i];
+        if (vy[i] < min_y) min_y = vy[i];
+        if (vy[i] > max_y) max_y = vy[i];
+    }
+    for (int i = 0, j = kRingN - 1; i < kRingN; j = i, i++) {
+        float ax = vx[j], ay = vy[j], bx = vx[i], by = vy[i];
+        if (fabsf(by - ay) < 1e-4f) continue;
+        if (ay > by) { std::swap(ax, bx); std::swap(ay, by); }
+        PolyEdge &e = pl.edges[pl.edge_count++];
+        e.y0 = ay;
+        e.y1 = by;
+        e.x0 = ax;
+        e.dx_dy = (bx - ax) / (by - ay);
+    }
+    pl.body_x0 = std::max(0, (int)floorf(min_x) - 1);
+    pl.body_x1 = std::min(kWidth - 1, (int)ceilf(max_x) + 1);
+    pl.body_y0 = std::max(0, (int)floorf(min_y));
+    pl.body_y1 = std::min(kHeight - 1, (int)ceilf(max_y));
+    expand_bbox(pl.body_x0, pl.body_y0, pl.body_x1 + 1, pl.body_y1 + 1);
+
+    // 2. Precompute 3D orbital trails (12 segments per arc -> smooth & fast)
+    float tr = clampf(sp_trails_.x, 0.0f, 1.0f);
+    if (tr > 0.02f) {
         for (const auto &o : trails_) {
             float seg = o.arc * tr;
-            constexpr int M = 18;
+            constexpr int M = 12;
             float pa = o.prec * time_s_;
             float cp = cosf(pa), sp = sinf(pa);
             float prev_sx = 0, prev_sy = 0;
             bool prev_valid = false;
+            bool prev_front = false;
             float rad_px = o.width * tr * kUnitPx * 0.5f;
             for (int i = 0; i <= M; ++i) {
                 float a = o.phase - seg + (seg * i) / M;
@@ -1004,99 +1051,20 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
                 bool is_front = (Z2 > 0.0f);
                 float px = scr_cx + X2 * sc * kUnitPx;
                 float py = scr_cy + (Y * sc + ty) * kUnitPx;
-                if (is_front == front_pass && prev_valid) {
+                if (prev_valid && prev_front == is_front) {
                     float fade = (float)i / (float)M;
-                    draw_aa_capsule(fb, kWidth, kHeight, prev_sx, prev_sy, px, py,
-                                    rad_px * (0.45f + 0.55f * fade), o.r, o.g, o.b, fade * tr, byte_swap_for_spi);
+                    push_capsule(prev_sx, prev_sy, px, py,
+                                 rad_px * (0.45f + 0.55f * fade),
+                                 o.r, o.g, o.b, fade * tr, is_front);
                 }
                 prev_sx = px; prev_sy = py;
-                prev_valid = (is_front == front_pass);
+                prev_valid = true;
+                prev_front = is_front;
             }
         }
-    };
-
-    // 1. Back half of 3D orbital trails
-    draw_trails(false);
-
-    // 2. Transform 72-point jelly silhouette to screen & scanline rasterize with 4x subpixel AA
-    float vx[kRingN], vy[kRingN];
-    float min_y = 1e9f, max_y = -1e9f;
-    for (int i = 0; i < kRingN; ++i) {
-        body_to_screen(p_[i * 2], p_[i * 2 + 1], vx[i], vy[i]);
-        if (vy[i] < min_y) min_y = vy[i];
-        if (vy[i] > max_y) max_y = vy[i];
     }
 
-    uint8_t body_r = th.body_r, body_g = th.body_g, body_b = th.body_b;
-    uint8_t eye_r = th.eye_r, eye_g = th.eye_g, eye_b = th.eye_b;
-    if (state_ == grok_ble::EXPR_ALERT) {
-        body_r = 255; body_g = 38; body_b = 60;
-    }
-
-    if (body_cov_) {
-        memset(body_cov_, 0, (size_t)kWidth * kHeight);
-    }
-
-    int iy0 = std::max(0, (int)floorf(min_y));
-    int iy1 = std::min(kHeight - 1, (int)ceilf(max_y));
-    float xs[32];
-
-    for (int y = iy0; y <= iy1; ++y) {
-        uint16_t accum[kWidth];
-        memset(accum, 0, sizeof(accum));
-        for (int sub = 0; sub < 4; ++sub) {
-            float sy_pos = (float)y + (sub + 0.5f) * 0.25f;
-            int n_cross = 0;
-            for (int i = 0, j = kRingN - 1; i < kRingN; j = i, i++) {
-                float y0 = vy[j], y1 = vy[i];
-                if ((y0 <= sy_pos && y1 > sy_pos) || (y1 <= sy_pos && y0 > sy_pos)) {
-                    float t = (sy_pos - y0) / (y1 - y0);
-                    float x = vx[j] + t * (vx[i] - vx[j]);
-                    if (n_cross < 32) xs[n_cross++] = x;
-                }
-            }
-            if (n_cross < 2) continue;
-            // Insertion sort (tiny array)
-            for (int a = 1; a < n_cross; ++a) {
-                float key = xs[a];
-                int b = a - 1;
-                while (b >= 0 && xs[b] > key) { xs[b + 1] = xs[b]; --b; }
-                xs[b + 1] = key;
-            }
-            for (int k = 0; k + 1 < n_cross; k += 2) {
-                float xl = clampf(xs[k], 0.0f, (float)kWidth);
-                float xr = clampf(xs[k + 1], 0.0f, (float)kWidth);
-                if (xr <= xl) continue;
-                int ix0 = (int)floorf(xl);
-                int ix1 = (int)floorf(xr);
-                if (ix0 == ix1) {
-                    if (ix0 >= 0 && ix0 < kWidth) {
-                        accum[ix0] += (uint16_t)lroundf((xr - xl) * 64.0f);
-                    }
-                } else {
-                    if (ix0 >= 0 && ix0 < kWidth) {
-                        accum[ix0] += (uint16_t)lroundf(((float)(ix0 + 1) - xl) * 64.0f);
-                    }
-                    for (int x = std::max(0, ix0 + 1); x < std::min(kWidth, ix1); ++x) {
-                        accum[x] += 64;
-                    }
-                    if (ix1 >= 0 && ix1 < kWidth) {
-                        accum[ix1] += (uint16_t)lroundf((xr - (float)ix1) * 64.0f);
-                    }
-                }
-            }
-        }
-        uint16_t *row = fb + y * kWidth;
-        uint8_t *cov_row = body_cov_ ? (body_cov_ + y * kWidth) : nullptr;
-        for (int x = 0; x < kWidth; ++x) {
-            if (accum[x] == 0) continue;
-            uint8_t c8 = (uint8_t)std::min<int>(255, accum[x]);
-            if (cov_row) cov_row[x] = c8;
-            blend_px(row[x], body_r, body_g, body_b, (float)c8 / 255.0f, byte_swap_for_spi);
-        }
-    }
-
-    // 3. Soft rosy cheek blush clipped to body (Happy / Celebrate / Petted)
+    // 3. Precompute cheek blush
     float blush = clampf(sp_blush_.x, 0.0f, 1.0f);
     float eye_op = clampf(sp_eye_op_.x, 0.0f, 1.0f);
     if (blush > 0.04f && eye_op > 0.1f && !has_tumble) {
@@ -1104,29 +1072,24 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
         float lx = clampf(sp_look_x_.x, -1.1f, 1.1f), ly = clampf(sp_look_y_.x, -1.1f, 1.1f);
         float ecx = sp_eye_ax_.x + lx * 0.34f * es;
         float ecy = sp_eye_ay_.x + ly * 0.34f * es + sp_edy_.x;
-        for (int side = -1; side <= 1; side += 2) {
+        for (int idx = 0; idx < 2; ++idx) {
+            float side = (idx == 0) ? -1.0f : 1.0f;
             float bsx, bsy;
             body_to_screen(ecx + side * 0.36f * es, ecy + 0.22f * es, bsx, bsy);
-            float brx = 16.0f * sx, bry = 9.0f * sy;
-            int x0 = std::max(0, (int)(bsx - brx)), x1 = std::min(kWidth - 1, (int)(bsx + brx));
-            int y0 = std::max(0, (int)(bsy - bry)), y1 = std::min(kHeight - 1, (int)(bsy + bry));
-            for (int y = y0; y <= y1; ++y) {
-                float ny = ((float)y - bsy) / bry;
-                uint16_t *row = fb + y * kWidth;
-                const uint8_t *cov = body_cov_ ? (body_cov_ + y * kWidth) : nullptr;
-                for (int x = x0; x <= x1; ++x) {
-                    if (cov && cov[x] == 0) continue;
-                    float nx = ((float)x - bsx) / brx;
-                    float d2 = nx * nx + ny * ny;
-                    if (d2 >= 1.0f) continue;
-                    float a = (1.0f - d2) * (1.0f - d2) * blush * 0.42f * (cov ? (cov[x] / 255.0f) : 1.0f);
-                    blend_px(row[x], 255, 110, 150, a, byte_swap_for_spi);
-                }
-            }
+            float brx = std::max(2.0f, 16.0f * sx), bry = std::max(2.0f, 9.0f * sy);
+            BlushPlan &bp = pl.blush[idx];
+            bp.active = true;
+            bp.cx = bsx; bp.cy = bsy;
+            bp.inv_rx = 1.0f / brx; bp.inv_ry = 1.0f / bry;
+            bp.alpha = blush * 0.42f;
+            bp.x0 = std::max(0, (int)floorf(bsx - brx));
+            bp.x1 = std::min(kWidth - 1, (int)ceilf(bsx + brx));
+            bp.y0 = std::max(0, (int)floorf(bsy - bry));
+            bp.y1 = std::min(kHeight - 1, (int)ceilf(bsy + bry));
         }
     }
 
-    // 4. Eyes clipped cleanly to the body silhouette (with authentic 3D sphere tumble + foreshortening!)
+    // 4. Precompute both eyes
     if (eye_op > 0.02f) {
         float es = sp_eye_scale_.x;
         float lx = clampf(sp_look_x_.x, -1.15f, 1.15f);
@@ -1136,7 +1099,7 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
         float gap = sp_egap_.x * es;
         float happy_c = clampf(sp_happy_curve_.x, 0.0f, 1.0f);
 
-        auto render_eye = [&](float side, float open) {
+        auto setup_eye = [&](int idx, float side, float open) {
             float ex = ecx + side * gap * 0.5f;
             float ey = ecy;
             float fore = clampf(1.0f - std::max(0.0f, len2(ex, ey) - 0.38f) * 1.1f, 0.46f, 1.0f);
@@ -1144,7 +1107,6 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
             float eh = std::max(0.025f, sp_eh_.x * es * clampf(open, 0.0f, 1.2f));
             float vis = 1.0f;
             float persp_x = 1.0f, persp_y = 1.0f;
-
             if (has_tumble) {
                 float cp = cosf(tb_phi), sp = sinf(tb_phi);
                 float z = sqrtf(std::max(0.04f, 1.0f - ex * ex - ey * ey));
@@ -1165,75 +1127,44 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
             }
             if (vis <= 0.02f) return;
 
-            float sx_e, sy_e;
-            body_to_screen(ex, ey, sx_e, sy_e);
-            float hx = ew * 0.5f * persp_x * sx * kUnitPx;
-            float hy = eh * 0.5f * persp_y * sy * kUnitPx;
+            EyePlan &ep = pl.eyes[idx];
+            ep.active = true;
+            body_to_screen(ex, ey, ep.sx, ep.sy);
+            ep.hx = ew * 0.5f * persp_x * sx * kUnitPx;
+            ep.hy = eh * 0.5f * persp_y * sy * kUnitPx;
+            ep.rad = std::min(ep.hx, ep.hy);
+            ep.inner_hx = std::max(0.0f, ep.hx - ep.rad);
+            ep.inner_hy = std::max(0.0f, ep.hy - ep.rad);
             float erot_rad = (sp_erot_.x + lx * 6.0f) * kDeg + base_rot;
-            float cr = cosf(erot_rad), sr = sinf(erot_rad);
+            ep.cr = cosf(erot_rad);
+            ep.sr = sinf(erot_rad);
+            ep.alpha = eye_op * vis;
+            ep.draw_arch = (happy_c > 0.5f) && (open > 0.5f) && !has_tumble;
 
-            bool draw_arch = (happy_c > 0.5f) && (open > 0.5f) && !has_tumble;
-            float bound = std::max(hx, hy) * 1.6f + 6.0f;
-            int x0 = std::max(0, (int)floorf(sx_e - bound));
-            int x1 = std::min(kWidth - 1, (int)ceilf(sx_e + bound));
-            int y0 = std::max(0, (int)floorf(sy_e - bound));
-            int y1 = std::min(kHeight - 1, (int)ceilf(sy_e + bound));
+            float bound = std::max(ep.hx, ep.hy) * 1.55f + 5.0f;
+            ep.x0 = std::max(0, (int)floorf(ep.sx - bound));
+            ep.x1 = std::min(kWidth - 1, (int)ceilf(ep.sx + bound));
+            ep.y0 = std::max(0, (int)floorf(ep.sy - bound));
+            ep.y1 = std::min(kHeight - 1, (int)ceilf(ep.sy + bound));
 
-            if (draw_arch) {
-                // Crisp smiling "^" arc matching Grok Bot happy eyes
-                float aw = hx * 1.08f;
-                float ah = std::max(5.0f, hx * 0.55f);
-                float thick = std::max(2.6f, hx * 0.28f);
-                float pts_x[7], pts_y[7];
+            if (ep.draw_arch) {
+                float aw = ep.hx * 1.08f;
+                float ah = std::max(5.0f, ep.hx * 0.55f);
+                ep.arch_thick = std::max(2.6f, ep.hx * 0.28f);
                 for (int i = 0; i <= 6; ++i) {
                     float t = i / 6.0f, u = 1.0f - t;
                     float lx0 = u * u * (-aw) + t * t * aw;
                     float ly0 = u * u * (ah * 0.45f) + 2.0f * u * t * (-ah * 0.9f) + t * t * (ah * 0.45f);
-                    pts_x[i] = sx_e + lx0 * cr - ly0 * sr;
-                    pts_y[i] = sy_e + lx0 * sr + ly0 * cr;
-                }
-                for (int y = y0; y <= y1; ++y) {
-                    uint16_t *row = fb + y * kWidth;
-                    const uint8_t *cov = body_cov_ ? (body_cov_ + y * kWidth) : nullptr;
-                    for (int x = x0; x <= x1; ++x) {
-                        if (cov && cov[x] == 0) continue;
-                        float d = 1e9f;
-                        for (int i = 0; i < 6; ++i) {
-                            float seg = sd_segment((float)x + 0.5f, (float)y + 0.5f, pts_x[i], pts_y[i], pts_x[i + 1], pts_y[i + 1], thick);
-                            if (seg < d) d = seg;
-                        }
-                        if (d < 0.75f) {
-                            float a = clampf(0.75f - d, 0.0f, 1.0f) * eye_op * vis * (cov ? (cov[x] / 255.0f) : 1.0f);
-                            blend_px(row[x], eye_r, eye_g, eye_b, a, byte_swap_for_spi);
-                        }
-                    }
-                }
-            } else {
-                float rad = std::min(hx, hy);
-                for (int y = y0; y <= y1; ++y) {
-                    uint16_t *row = fb + y * kWidth;
-                    const uint8_t *cov = body_cov_ ? (body_cov_ + y * kWidth) : nullptr;
-                    for (int x = x0; x <= x1; ++x) {
-                        if (cov && cov[x] == 0) continue;
-                        float dx = (float)x + 0.5f - sx_e;
-                        float dy = (float)y + 0.5f - sy_e;
-                        float rlx = dx * cr + dy * sr;
-                        float rly = -dx * sr + dy * cr;
-                        float d = sd_rbox(rlx, rly, hx, hy, rad);
-                        if (d < 0.75f) {
-                            float a = clampf(0.75f - d, 0.0f, 1.0f) * eye_op * vis * (cov ? (cov[x] / 255.0f) : 1.0f);
-                            blend_px(row[x], eye_r, eye_g, eye_b, a, byte_swap_for_spi);
-                        }
-                    }
+                    ep.arch_x[i] = ep.sx + lx0 * ep.cr - ly0 * ep.sr;
+                    ep.arch_y[i] = ep.sy + lx0 * ep.sr + ly0 * ep.cr;
                 }
             }
         };
-
-        render_eye(-1.0f, sp_open_l_.x);
-        render_eye( 1.0f, sp_open_r_.x);
+        setup_eye(0, -1.0f, sp_open_l_.x);
+        setup_eye(1,  1.0f, sp_open_r_.x);
     }
 
-    // 5. Thinking 3-dot morph side dots
+    // 5. Thinking side dots
     float dots = clampf(sp_dots_.x, 0.0f, 1.2f);
     if (dots > 0.02f) {
         const float phases[2] = {0.0f, -4.2f};
@@ -1243,7 +1174,7 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
             float dx = scr_cx + sides[i] * 0.60f * dots * kUnitPx;
             float dy = scr_cy - wave * 0.12f * kUnitPx;
             float dr = 0.18f * std::min(1.0f, dots) * (0.85f + 0.25f * wave) * kUnitPx;
-            draw_aa_circle(fb, kWidth, kHeight, dx, dy, dr, body_r, body_g, body_b, 0.35f + 0.65f * wave, byte_swap_for_spi);
+            push_circle(dx, dy, dr, pl.body_r, pl.body_g, pl.body_b, 0.35f + 0.65f * wave);
         }
     }
 
@@ -1252,23 +1183,20 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
     if (bd > 0.02f) {
         float bx = scr_cx + (-0.03f + sp_x_.x * 0.03f) * kUnitPx;
         float by = scr_cy + (0.62f + 0.10f * bd + sp_y_.x * 0.03f) * kUnitPx;
-        draw_aa_circle(fb, kWidth, kHeight, bx, by, 0.19f * bd * kUnitPx, body_r, body_g, body_b, 1.0f, byte_swap_for_spi);
+        push_circle(bx, by, 0.19f * bd * kUnitPx, pl.body_r, pl.body_g, pl.body_b, 1.0f);
     }
 
-    // 7. Front half of 3D orbital trails
-    draw_trails(true);
-
-    // 8. Notification badge (crisp blue circle with crisp border)
+    // 7. Notification badge
     float bg = std::max(0.0f, sp_badge_.x);
     if (bg > 0.02f) {
         float bx = scr_cx + 0.72f * sc * kUnitPx;
         float by = scr_cy + (-0.72f * sc + ty) * kUnitPx;
         float br = 0.22f * bg * kUnitPx;
-        draw_aa_circle(fb, kWidth, kHeight, bx, by, br + 3.2f, th.bg_r, th.bg_g, th.bg_b, 1.0f, byte_swap_for_spi);
-        draw_aa_circle(fb, kWidth, kHeight, bx, by, br, 30, 139, 240, 1.0f, byte_swap_for_spi);
+        push_circle(bx, by, br + 3.2f, pl.bg_r, pl.bg_g, pl.bg_b, 1.0f);
+        push_circle(bx, by, br, 30, 139, 240, 1.0f);
     }
 
-    // 9. Particles (starburst dots + vector 'Z' for Sleeping)
+    // 8. Particles (burst dots + vector 'Z')
     for (const auto &pt : particles_) {
         if (!pt.active) continue;
         float life = pt.age / pt.life;
@@ -1278,24 +1206,347 @@ void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool bl
             float op = sinf(life * kPi);
             float sz = (0.11f + life * 0.11f) * kUnitPx;
             float lw = 2.4f;
-            draw_aa_capsule(fb, kWidth, kHeight, px - sz * 0.5f, py - sz * 0.5f, px + sz * 0.5f, py - sz * 0.5f, lw, pt.cr, pt.cg, pt.cb, op, byte_swap_for_spi);
-            draw_aa_capsule(fb, kWidth, kHeight, px + sz * 0.5f, py - sz * 0.5f, px - sz * 0.5f, py + sz * 0.5f, lw, pt.cr, pt.cg, pt.cb, op, byte_swap_for_spi);
-            draw_aa_capsule(fb, kWidth, kHeight, px - sz * 0.5f, py + sz * 0.5f, px + sz * 0.5f, py + sz * 0.5f, lw, pt.cr, pt.cg, pt.cb, op, byte_swap_for_spi);
+            push_capsule(px - sz * 0.5f, py - sz * 0.5f, px + sz * 0.5f, py - sz * 0.5f, lw, pt.cr, pt.cg, pt.cb, op, true);
+            push_capsule(px + sz * 0.5f, py - sz * 0.5f, px - sz * 0.5f, py + sz * 0.5f, lw, pt.cr, pt.cg, pt.cb, op, true);
+            push_capsule(px - sz * 0.5f, py + sz * 0.5f, px + sz * 0.5f, py + sz * 0.5f, lw, pt.cr, pt.cg, pt.cb, op, true);
         } else {
             float r = pt.r * (life < 0.75f ? 1.0f : (1.0f - life) / 0.25f) * kUnitPx;
-            draw_aa_circle(fb, kWidth, kHeight, px, py, r, pt.cr, pt.cg, pt.cb, 1.0f, byte_swap_for_spi);
+            push_circle(px, py, r, pt.cr, pt.cg, pt.cb, 1.0f);
         }
     }
 
-    // Subtle tiny corner status dots (only 2.5px radius so they never distract from the pure character)
-    if (ble_connected) {
-        draw_aa_circle(fb, kWidth, kHeight, kWidth - 10.0f, 10.0f, 2.5f, 56, 215, 255, 0.85f, byte_swap_for_spi);
+    // Tight current bounding box (+4 px safety pad)
+    Rect curr;
+    if (cur_x0 >= cur_x1 || cur_y0 >= cur_y1) {
+        curr = {0, 0, kWidth, kHeight};
+    } else {
+        curr.x0 = std::max(0, cur_x0 - 4);
+        curr.y0 = std::max(0, cur_y0 - 4);
+        curr.x1 = std::min(kWidth, cur_x1 + 4);
+        curr.y1 = std::min(kHeight, cur_y1 + 4);
     }
-    if (wifi_online) {
-        draw_aa_circle(fb, kWidth, kHeight, kWidth - 20.0f, 10.0f, 2.5f, 54, 214, 118, 0.75f, byte_swap_for_spi);
+
+    uint8_t status_mask = (ble_connected ? 1u : 0u) | (wifi_online ? 2u : 0u) | (manual_mode_ ? 4u : 0u);
+    bool full_redraw = !has_drawn_frame_ || (theme_ != last_theme_drawn_) || (status_mask != last_status_mask_);
+    has_drawn_frame_ = true;
+    last_theme_drawn_ = theme_;
+    last_status_mask_ = status_mask;
+
+    Rect dirty;
+    if (full_redraw) {
+        dirty = {0, 0, kWidth, kHeight};
+    } else {
+        dirty.x0 = std::min(prev_rect_.x0, curr.x0);
+        dirty.y0 = std::min(prev_rect_.y0, curr.y0);
+        dirty.x1 = std::max(prev_rect_.x1, curr.x1);
+        dirty.y1 = std::max(prev_rect_.y1, curr.y1);
+        // Even-align X for fast 32-bit background fill
+        dirty.x0 &= ~1;
+        dirty.x1 = std::min(kWidth, (dirty.x1 + 1) & ~1);
     }
-    if (manual_mode_) {
-        draw_aa_circle(fb, kWidth, kHeight, 10.0f, 10.0f, 2.5f, 255, 185, 50, 0.85f, byte_swap_for_spi);
+    prev_rect_ = curr;
+    return dirty;
+}
+
+void GrokFaceEngine::render_stripe(uint16_t *dst, int x0, int y0, int w, int rows) const {
+    const FramePlan &pl = plan_;
+    const int x1 = x0 + w;
+    const int y1 = y0 + rows;
+    const bool swap_be = pl.swap_be;
+
+    // 1. Ultra-fast 32-bit background fill (2 pixels per store)
+    {
+        uint32_t bg32 = ((uint32_t)pl.bg565 << 16) | pl.bg565;
+        int total = w * rows;
+        int pairs = total >> 1;
+        uint32_t *p32 = reinterpret_cast<uint32_t *>(dst);
+        for (int i = 0; i < pairs; ++i) p32[i] = bg32;
+        if (total & 1) dst[total - 1] = pl.bg565;
+    }
+
+    auto draw_circle_band = [&](const CircleDraw &c) {
+        int cy0 = std::max(y0, c.y0), cy1 = std::min(y1 - 1, c.y1);
+        if (cy0 > cy1) return;
+        int cx0 = std::max(x0, c.x0), cx1 = std::min(x1 - 1, c.x1);
+        if (cx0 > cx1) return;
+        const float r_out = c.r + 0.75f;
+        const float r_out2 = r_out * r_out;
+        const float r_in = std::max(0.0f, c.r - 0.75f);
+        const float r_in2 = r_in * r_in;
+        const uint32_t op = c.alpha;
+        for (int y = cy0; y <= cy1; ++y) {
+            float dy = (float)y + 0.5f - c.cy;
+            float dy2 = dy * dy;
+            uint16_t *row = dst + (y - y0) * w;
+            for (int x = cx0; x <= cx1; ++x) {
+                float dx = (float)x + 0.5f - c.cx;
+                float d2 = dx * dx + dy2;
+                if (d2 >= r_out2) continue;
+                uint16_t &px = row[x - x0];
+                if (d2 <= r_in2) {
+                    if (op >= 254) px = c.col565;
+                    else blend565_u8(px, c.r8, c.g8, c.b8, c.col565, op, swap_be);
+                } else {
+                    float a = clampf(r_out - sqrtf(d2), 0.0f, 1.0f);
+                    uint32_t a8 = (uint32_t)(a * (float)op + 0.5f);
+                    blend565_u8(px, c.r8, c.g8, c.b8, c.col565, a8, swap_be);
+                }
+            }
+        }
+    };
+
+    auto draw_capsule_band = [&](const CapsuleDraw &cp) {
+        int cy0 = std::max(y0, cp.y0), cy1 = std::min(y1 - 1, cp.y1);
+        if (cy0 > cy1) return;
+        int cx0 = std::max(x0, cp.x0), cx1 = std::min(x1 - 1, cp.x1);
+        if (cx0 > cx1) return;
+        const float r_out = cp.r + 0.75f;
+        const float r_out2 = r_out * r_out;
+        const float r_in = std::max(0.0f, cp.r - 0.75f);
+        const float r_in2 = r_in * r_in;
+        const uint32_t op = cp.alpha;
+        for (int y = cy0; y <= cy1; ++y) {
+            float pay = (float)y + 0.5f - cp.ay;
+            uint16_t *row = dst + (y - y0) * w;
+            for (int x = cx0; x <= cx1; ++x) {
+                float pax = (float)x + 0.5f - cp.ax;
+                float h = clampf((pax * cp.bax + pay * cp.bay) * cp.inv_len2, 0.0f, 1.0f);
+                float dx = pax - cp.bax * h;
+                float dy = pay - cp.bay * h;
+                float d2 = dx * dx + dy * dy;
+                if (d2 >= r_out2) continue;
+                uint16_t &px = row[x - x0];
+                if (d2 <= r_in2) {
+                    if (op >= 254) px = cp.col565;
+                    else blend565_u8(px, cp.r8, cp.g8, cp.b8, cp.col565, op, swap_be);
+                } else {
+                    float a = clampf(r_out - sqrtf(d2), 0.0f, 1.0f);
+                    uint32_t a8 = (uint32_t)(a * (float)op + 0.5f);
+                    blend565_u8(px, cp.r8, cp.g8, cp.b8, cp.col565, a8, swap_be);
+                }
+            }
+        }
+    };
+
+    // 2. Back half of 3D orbital trails
+    for (int i = 0; i < pl.capsule_count; ++i) {
+        if (!pl.capsules[i].front) draw_capsule_band(pl.capsules[i]);
+    }
+
+    // 3. Body silhouette scanline rasterizer (precomputed edges, 2x vertical + exact horizontal AA, opaque interior fast path)
+    int by0 = std::max(y0, pl.body_y0);
+    int by1 = std::min(y1 - 1, pl.body_y1);
+    const bool body_hits = (by0 <= by1) && (pl.body_x0 < x1) && (pl.body_x1 >= x0);
+
+    if (body_hits) {
+        // Clear coverage ONLY for rows inside this stripe that overlap the body
+        memset(cov_band_ + (size_t)(by0 - y0) * w, 0, (size_t)(by1 - by0 + 1) * w);
+        float xs[32];
+        uint16_t accum[kWidth];
+
+        for (int y = by0; y <= by1; ++y) {
+            int row_min_x = w, row_max_x = -1;
+            memset(accum, 0, (size_t)w * sizeof(uint16_t));
+
+            for (int sub = 0; sub < 2; ++sub) {
+                float sy_pos = (float)y + (sub == 0 ? 0.25f : 0.75f);
+                int n_cross = 0;
+                for (int e = 0; e < pl.edge_count; ++e) {
+                    const PolyEdge &ed = pl.edges[e];
+                    if (sy_pos >= ed.y0 && sy_pos < ed.y1) {
+                        float ix = ed.x0 + (sy_pos - ed.y0) * ed.dx_dy;
+                        if (n_cross < 32) xs[n_cross++] = ix;
+                    }
+                }
+                if (n_cross < 2) continue;
+                for (int a = 1; a < n_cross; ++a) {
+                    float key = xs[a];
+                    int b = a - 1;
+                    while (b >= 0 && xs[b] > key) { xs[b + 1] = xs[b]; --b; }
+                    xs[b + 1] = key;
+                }
+                for (int k = 0; k + 1 < n_cross; k += 2) {
+                    float xl = clampf(xs[k] - (float)x0, 0.0f, (float)w);
+                    float xr = clampf(xs[k + 1] - (float)x0, 0.0f, (float)w);
+                    if (xr <= xl) continue;
+                    int ix0 = (int)xl;
+                    int ix1 = (int)xr;
+                    if (ix0 < row_min_x) row_min_x = ix0;
+                    if (ix1 > row_max_x) row_max_x = std::min(w - 1, ix1);
+                    if (ix0 == ix1) {
+                        if (ix0 < w) accum[ix0] += (uint16_t)((xr - xl) * 128.0f + 0.5f);
+                    } else {
+                        if (ix0 < w) accum[ix0] += (uint16_t)(((float)(ix0 + 1) - xl) * 128.0f + 0.5f);
+                        int fill_end = std::min(w, ix1);
+                        for (int x = ix0 + 1; x < fill_end; ++x) accum[x] += 128;
+                        if (ix1 < w) accum[ix1] += (uint16_t)((xr - (float)ix1) * 128.0f + 0.5f);
+                    }
+                }
+            }
+
+            if (row_min_x > row_max_x) continue;
+            uint16_t *row = dst + (y - y0) * w;
+            uint8_t *cov = cov_band_ + (y - y0) * w;
+            for (int x = row_min_x; x <= row_max_x; ++x) {
+                uint16_t ac = accum[x];
+                if (ac == 0) continue;
+                if (ac >= 254) {
+                    // Fast opaque interior path (98% of body pixels -> zero alpha blend!)
+                    cov[x] = 255;
+                    row[x] = pl.body565;
+                } else {
+                    cov[x] = (uint8_t)ac;
+                    blend565_u8(row[x], pl.body_r, pl.body_g, pl.body_b, pl.body565, ac, swap_be);
+                }
+            }
+        }
+
+        // 4. Soft rosy cheek blush clipped to body coverage
+        const uint16_t blush565 = pack565(255, 110, 150, swap_be);
+        for (int b = 0; b < 2; ++b) {
+            const BlushPlan &bp = pl.blush[b];
+            if (!bp.active) continue;
+            int ry0 = std::max(by0, bp.y0), ry1 = std::min(by1, bp.y1);
+            int rx0 = std::max(x0, bp.x0), rx1 = std::min(x1 - 1, bp.x1);
+            if (ry0 > ry1 || rx0 > rx1) continue;
+            for (int y = ry0; y <= ry1; ++y) {
+                float ny = ((float)y - bp.cy) * bp.inv_ry;
+                float ny2 = ny * ny;
+                if (ny2 >= 1.0f) continue;
+                uint16_t *row = dst + (y - y0) * w;
+                const uint8_t *cov = cov_band_ + (y - y0) * w;
+                for (int x = rx0; x <= rx1; ++x) {
+                    uint8_t c8 = cov[x - x0];
+                    if (c8 == 0) continue;
+                    float nx = ((float)x - bp.cx) * bp.inv_rx;
+                    float d2 = nx * nx + ny2;
+                    if (d2 >= 1.0f) continue;
+                    float m = 1.0f - d2;
+                    uint32_t a8 = (uint32_t)(m * m * bp.alpha * (float)c8 + 0.5f);
+                    blend565_u8(row[x - x0], 255, 110, 150, blush565, a8, swap_be);
+                }
+            }
+        }
+
+        // 5. Eyes clipped cleanly to body coverage (fast interior path skips sqrtf on ~85% of eye pixels!)
+        for (int e = 0; e < 2; ++e) {
+            const EyePlan &ep = pl.eyes[e];
+            if (!ep.active) continue;
+            int ry0 = std::max(by0, ep.y0), ry1 = std::min(by1, ep.y1);
+            int rx0 = std::max(x0, ep.x0), rx1 = std::min(x1 - 1, ep.x1);
+            if (ry0 > ry1 || rx0 > rx1) continue;
+
+            if (ep.draw_arch) {
+                const float r_out = ep.arch_thick + 0.75f;
+                const float r_out2 = r_out * r_out;
+                for (int y = ry0; y <= ry1; ++y) {
+                    float py = (float)y + 0.5f;
+                    uint16_t *row = dst + (y - y0) * w;
+                    const uint8_t *cov = cov_band_ + (y - y0) * w;
+                    for (int x = rx0; x <= rx1; ++x) {
+                        uint8_t c8 = cov[x - x0];
+                        if (c8 == 0) continue;
+                        float px = (float)x + 0.5f;
+                        float best_d2 = r_out2;
+                        for (int s = 0; s < 6; ++s) {
+                            float pax = px - ep.arch_x[s], pay = py - ep.arch_y[s];
+                            float bax = ep.arch_x[s + 1] - ep.arch_x[s];
+                            float bay = ep.arch_y[s + 1] - ep.arch_y[s];
+                            float denom = bax * bax + bay * bay;
+                            float h = denom > 1e-6f ? clampf((pax * bax + pay * bay) / denom, 0.0f, 1.0f) : 0.0f;
+                            float dx = pax - bax * h, dy = pay - bay * h;
+                            float d2 = dx * dx + dy * dy;
+                            if (d2 < best_d2) best_d2 = d2;
+                        }
+                        if (best_d2 < r_out2) {
+                            float a = clampf(r_out - sqrtf(best_d2), 0.0f, 1.0f);
+                            uint32_t a8 = (uint32_t)(a * ep.alpha * (float)c8 + 0.5f);
+                            blend565_u8(row[x - x0], pl.eye_r, pl.eye_g, pl.eye_b, pl.eye565, a8, swap_be);
+                        }
+                    }
+                }
+            } else {
+                const float hx_out = ep.hx + 0.75f;
+                const float hy_out = ep.hy + 0.75f;
+                const float hx_in = ep.hx - 0.75f;
+                const float hy_in = ep.hy - 0.75f;
+                const uint32_t op_u8 = (uint32_t)(ep.alpha * 255.0f + 0.5f);
+                for (int y = ry0; y <= ry1; ++y) {
+                    float dy = (float)y + 0.5f - ep.sy;
+                    float dx0 = (float)rx0 + 0.5f - ep.sx;
+                    float rlx = dx0 * ep.cr + dy * ep.sr;
+                    float rly = -dx0 * ep.sr + dy * ep.cr;
+                    uint16_t *row = dst + (y - y0) * w;
+                    const uint8_t *cov = cov_band_ + (y - y0) * w;
+                    for (int x = rx0; x <= rx1; ++x, rlx += ep.cr, rly -= ep.sr) {
+                        uint8_t c8 = cov[x - x0];
+                        if (c8 == 0) continue;
+                        float ax = fabsf(rlx), ay = fabsf(rly);
+                        if (ax >= hx_out || ay >= hy_out) continue;
+                        float qx = ax - ep.inner_hx;
+                        float qy = ay - ep.inner_hy;
+                        if (qx <= 0.0f && ay <= hy_in) {
+                            // Fast straight-interior pixel (skip sqrtf!)
+                            if (c8 == 255 && op_u8 >= 254) row[x - x0] = pl.eye565;
+                            else blend565_u8(row[x - x0], pl.eye_r, pl.eye_g, pl.eye_b, pl.eye565, (op_u8 * c8 + 127) >> 8, swap_be);
+                            continue;
+                        }
+                        if (qy <= 0.0f && ax <= hx_in) {
+                            if (c8 == 255 && op_u8 >= 254) row[x - x0] = pl.eye565;
+                            else blend565_u8(row[x - x0], pl.eye_r, pl.eye_g, pl.eye_b, pl.eye565, (op_u8 * c8 + 127) >> 8, swap_be);
+                            continue;
+                        }
+                        float d;
+                        if (qx > 0.0f && qy > 0.0f) {
+                            d = sqrtf(qx * qx + qy * qy) - ep.rad;
+                        } else {
+                            d = (qx > qy ? qx : qy) - ep.rad;
+                        }
+                        if (d < 0.75f) {
+                            float a = clampf(0.75f - d, 0.0f, 1.0f);
+                            uint32_t a8 = (uint32_t)(a * ep.alpha * (float)c8 + 0.5f);
+                            blend565_u8(row[x - x0], pl.eye_r, pl.eye_g, pl.eye_b, pl.eye565, a8, swap_be);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Circles (Thinking side dots, Alert '!' dot, Notify badge, burst particles)
+    for (int i = 0; i < pl.circle_count; ++i) {
+        draw_circle_band(pl.circles[i]);
+    }
+
+    // 7. Front half of 3D orbital trails + Sleeping 'Z' particles
+    for (int i = 0; i < pl.capsule_count; ++i) {
+        if (pl.capsules[i].front) draw_capsule_band(pl.capsules[i]);
+    }
+
+    // 8. Corner status dots (only evaluated if this stripe touches y < 16)
+    if (y0 < 16) {
+        auto draw_corner_dot = [&](float cx, float cy, uint8_t r, uint8_t g, uint8_t b, uint8_t op) {
+            CircleDraw d = {};
+            d.cx = cx; d.cy = cy; d.r = 2.5f;
+            d.r8 = r; d.g8 = g; d.b8 = b;
+            d.alpha = op;
+            d.col565 = pack565(r, g, b, swap_be);
+            d.x0 = (int)(cx - 4); d.x1 = (int)(cx + 4);
+            d.y0 = (int)(cy - 4); d.y1 = (int)(cy + 4);
+            draw_circle_band(d);
+        };
+        if (pl.ble_connected) draw_corner_dot(kWidth - 10.0f, 10.0f, 56, 215, 255, 217);
+        if (pl.wifi_online)   draw_corner_dot(kWidth - 20.0f, 10.0f, 54, 214, 118, 191);
+        if (manual_mode_)     draw_corner_dot(10.0f, 10.0f, 255, 185, 50, 217);
+    }
+}
+
+void GrokFaceEngine::render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool ble_connected, bool wifi_online) {
+    has_drawn_frame_ = false;
+    prepare_frame(byte_swap_for_spi, ble_connected, wifi_online);
+    for (int y = 0; y < kHeight; y += kMaxStripeRows) {
+        int rows = std::min(kMaxStripeRows, kHeight - y);
+        render_stripe(fb + (size_t)y * kWidth, 0, y, kWidth, rows);
     }
 }
 

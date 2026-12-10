@@ -488,28 +488,51 @@ uint16_t *StackChanHW::alloc_framebuffer() {
 
 void StackChanHW::flush_frame(const uint16_t *fb) {
     if (!panel_ || !fb) return;
+    struct CopyCtx { const uint16_t *fb; };
+    CopyCtx ctx{fb};
+    flush_rect_pipelined(0, 0, kWidth, kHeight, [](uint16_t *dst, int x0, int y0, int w, int rows, void *p) {
+        auto *c = static_cast<CopyCtx *>(p);
+        for (int r = 0; r < rows; ++r) {
+            memcpy(dst + (size_t)r * w, c->fb + (size_t)(y0 + r) * kWidth + x0, (size_t)w * sizeof(uint16_t));
+        }
+    }, &ctx);
+    wait_flush_done();
+}
+
+void StackChanHW::flush_rect_pipelined(int x0, int y0, int x1, int y1, StripeRenderFn fn, void *ctx) {
+    if (!panel_ || !fn) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > kWidth) x1 = kWidth;
+    if (y1 > kHeight) y1 = kHeight;
+    int w = x1 - x0;
+    if (w <= 0 || y1 <= y0) return;
+
     auto panel = static_cast<esp_lcd_panel_handle_t>(panel_);
     auto sem = static_cast<SemaphoreHandle_t>(dma_done_sem_);
-    if (!dma_stripes_[0] || !dma_stripes_[1] || !sem) {
-        esp_lcd_panel_draw_bitmap(panel, 0, 0, kWidth, kHeight, fb);
-        return;
-    }
+    if (!dma_stripes_[0] || !dma_stripes_[1] || !sem) return;
 
-    int idx = 0;
-    for (int y = 0; y < kHeight; y += kStripeRows) {
-        int rows = std::min(kStripeRows, kHeight - y);
-        uint16_t *dst = dma_stripes_[idx & 1];
-        memcpy(dst, fb + (size_t)y * kWidth, (size_t)rows * kWidth * sizeof(uint16_t));
+    for (int y = y0; y < y1; y += kStripeRows) {
+        int rows = std::min(kStripeRows, y1 - y);
+        uint16_t *dst = dma_stripes_[next_stripe_idx_ & 1];
+        // Render stripe into the inactive internal DMA SRAM buffer while SPI DMA sends the other buffer
+        fn(dst, x0, y, w, rows, ctx);
         xSemaphoreTake(sem, pdMS_TO_TICKS(100));
-        esp_err_t err = esp_lcd_panel_draw_bitmap(panel, 0, y, kWidth, y + rows, dst);
+        esp_err_t err = esp_lcd_panel_draw_bitmap(panel, x0, y, x1, y + rows, dst);
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "draw_bitmap y=%d failed: %s", y, esp_err_to_name(err));
+            ESP_LOGW(TAG, "draw_bitmap (%d,%d,%d,%d) failed: %s", x0, y, x1, y + rows, esp_err_to_name(err));
             xSemaphoreGive(sem);
             return;
         }
-        idx++;
+        next_stripe_idx_ ^= 1;
     }
-    // Wait for the last stripe to finish so the caller can safely reuse fb
+    // Intentionally leave the final stripe in-flight so next frame's update() + prepare_frame() + stripe 0
+    // overlap with the tail SPI DMA transfer (zero idle SPI gaps!).
+}
+
+void StackChanHW::wait_flush_done() {
+    auto sem = static_cast<SemaphoreHandle_t>(dma_done_sem_);
+    if (!sem) return;
     xSemaphoreTake(sem, pdMS_TO_TICKS(100));
     xSemaphoreGive(sem);
 }

@@ -18,3 +18,5 @@ idf_component_register(
         esp_driver_spi
         espressif__esp_lcd_ili9341
 )
+
+set_source_files_properties(grok_engine.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")

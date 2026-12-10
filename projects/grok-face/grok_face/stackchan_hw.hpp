@@ -22,6 +22,14 @@ public:
     // Push a full 320x240 RGB565 frame (must be SPI big-endian byte-swapped)
     void flush_frame(const uint16_t *fb);
 
+    // Zero-PSRAM pipelined dirty-rect renderer: CPU renders stripe N into internal DMA SRAM
+    // while SPI DMA concurrently transmits stripe N-1!
+    using StripeRenderFn = void (*)(uint16_t *dst, int x0, int y0, int w, int rows, void *ctx);
+    void flush_rect_pipelined(int x0, int y0, int x1, int y1, StripeRenderFn fn, void *ctx);
+    void wait_flush_done();
+
+    static constexpr int kStripeRows = 24; // 320 * 24 * 2 = 15,360 bytes in internal DMA SRAM
+
     // Move yaw [-75..+75] deg and pitch [4..66] deg via Feetech SCSCL UART servos
     void set_servos(float yaw_deg, float pitch_deg, uint16_t time_ms = 28);
 
@@ -44,7 +52,7 @@ private:
     void *panel_ = nullptr;
     void *dma_done_sem_ = nullptr;
     uint16_t *dma_stripes_[2] = {nullptr, nullptr};
-    static constexpr int kStripeRows = 20; // 320 * 20 * 2 = 12,800 bytes in internal DMA SRAM (matches official StackChan)
+    int next_stripe_idx_ = 0;
 
     bool py32_ok_ = false;
     bool si12t_ok_ = false;

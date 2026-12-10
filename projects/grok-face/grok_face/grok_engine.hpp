@@ -36,6 +36,13 @@ struct RgbColor {
     uint8_t b = 0;
 };
 
+struct Rect {
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+};
+
 struct ControlInput {
     bool ble_connected = false;
     float pan_x = 0.0f;
@@ -58,6 +65,7 @@ public:
     static constexpr int kRingN = 72;
     static constexpr int kShapeCount = 16;
     static constexpr int kThemeCount = 8;
+    static constexpr int kMaxStripeRows = 24;
 
     GrokFaceEngine();
     ~GrokFaceEngine();
@@ -87,7 +95,12 @@ public:
 
     void update(const ControlInput &in, float dt);
 
-    void render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool ble_connected, bool wifi_online) const;
+    // High-FPS pipelined dirty-rect API (zero PSRAM, renders directly into internal DMA stripes)
+    Rect prepare_frame(bool byte_swap_for_spi, bool ble_connected, bool wifi_online);
+    void render_stripe(uint16_t *dst, int x0, int y0, int w, int rows) const;
+
+    // Convenience full-frame render (used for host visual verification)
+    void render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool ble_connected, bool wifi_online);
 
     ServoCommand servo_target() const { return servo_cmd_; }
     RgbColor ambient_rgb() const;
@@ -177,9 +190,85 @@ private:
     float servo_pitch_ = 18.0f;
     ServoCommand servo_cmd_;
 
+    struct PolyEdge {
+        float y0, y1;
+        float x0, dx_dy;
+    };
+
+    struct BlushPlan {
+        bool active = false;
+        float cx = 0, cy = 0;
+        float inv_rx = 0, inv_ry = 0;
+        float alpha = 0;
+        int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+    };
+
+    struct EyePlan {
+        bool active = false;
+        bool draw_arch = false;
+        float sx = 0, sy = 0;
+        float hx = 0, hy = 0, rad = 0;
+        float inner_hx = 0, inner_hy = 0;
+        float cr = 1, sr = 0;
+        float alpha = 0;
+        int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+        float arch_x[7] = {};
+        float arch_y[7] = {};
+        float arch_thick = 2.6f;
+    };
+
+    struct CircleDraw {
+        float cx, cy, r;
+        uint8_t r8, g8, b8;
+        uint8_t alpha;
+        uint16_t col565;
+        int x0, y0, x1, y1;
+    };
+
+    struct CapsuleDraw {
+        float ax, ay, bx, by, r;
+        float bax, bay, inv_len2;
+        uint8_t r8, g8, b8;
+        uint8_t alpha;
+        uint16_t col565;
+        bool front;
+        int x0, y0, x1, y1;
+    };
+
+    struct FramePlan {
+        bool swap_be = true;
+        uint16_t bg565 = 0;
+        uint16_t body565 = 0;
+        uint16_t eye565 = 0;
+        uint8_t bg_r = 0, bg_g = 0, bg_b = 0;
+        uint8_t body_r = 250, body_g = 250, body_b = 252;
+        uint8_t eye_r = 12, eye_g = 12, eye_b = 16;
+
+        PolyEdge edges[kRingN];
+        int edge_count = 0;
+        int body_x0 = 0, body_y0 = 0, body_x1 = -1, body_y1 = -1;
+
+        BlushPlan blush[2];
+        EyePlan eyes[2];
+
+        CircleDraw circles[40];
+        int circle_count = 0;
+
+        CapsuleDraw capsules[128];
+        int capsule_count = 0;
+
+        bool ble_connected = false;
+        bool wifi_online = false;
+    };
+
     OrbitTrail trails_[6];
     Particle particles_[24];
-    uint8_t *body_cov_ = nullptr; // 320*240 coverage buffer for crisp AA clipping
+    FramePlan plan_;
+    mutable uint8_t cov_band_[kWidth * kMaxStripeRows];
+    Rect prev_rect_{0, 0, kWidth, kHeight};
+    bool has_drawn_frame_ = false;
+    int last_theme_drawn_ = -1;
+    uint8_t last_status_mask_ = 0xFF;
 
     float rand_unit();
     float rand_range(float a, float b);
