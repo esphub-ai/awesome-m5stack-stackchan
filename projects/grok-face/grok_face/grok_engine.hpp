@@ -6,42 +6,28 @@
 namespace grok {
 
 struct Spring1D {
-    float val = 0.0f;
-    float vel = 0.0f;
-    float target = 0.0f;
+    float x = 0.0f;
+    float v = 0.0f;
+    float t = 0.0f;
+    float k = 170.0f;
+    float d = 18.0f;
 
-    void reset(float v) {
-        val = v;
-        vel = 0.0f;
-        target = v;
+    void init(float val, float stiff, float damp) {
+        x = val; v = 0.0f; t = val; k = stiff; d = damp;
     }
-
-    // Critically / lightly under-damped spring update
-    void step(float dt, float stiffness, float damping) {
-        float force = (target - val) * stiffness - vel * damping;
-        vel += force * dt;
-        val += vel * dt;
+    void set(float target) { t = target; }
+    void snap(float val) { x = val; t = val; v = 0.0f; }
+    void kick(float vel) { v += vel; }
+    void step(float dt) {
+        float a = -k * (x - t) - d * v;
+        v += a * dt;
+        x += v * dt;
     }
-};
-
-struct EyeStyle {
-    float width = 34.0f;      // half-width is width/2
-    float height = 56.0f;     // half-height is height/2
-    float curve = 0.0f;       // 0 = capsule, >0 = upward happy arch, <0 = downward sad/protect arc
-    float top_lid = 0.0f;     // 0..1 top eyelid cut
-    float bot_lid = 0.0f;     // 0..1 bottom eyelid cut
-    float lid_tilt = 0.0f;    // radians: positive = angry inward slant, negative = sad outward slant
-    float scale_y_asym = 1.0f;// asymmetry multiplier for right eye (curious look)
-    float roll_bias = 0.0f;   // head roll bias in radians
-    float blush = 0.0f;       // 0..1 cheek glow
-    uint8_t glow_r = 32;
-    uint8_t glow_g = 150;
-    uint8_t glow_b = 255;
 };
 
 struct ServoCommand {
-    float yaw_deg = 0.0f;    // [-75..+75]
-    float pitch_deg = 18.0f; // [4..66]
+    float yaw_deg = 0.0f;
+    float pitch_deg = 18.0f;
 };
 
 struct RgbColor {
@@ -52,10 +38,10 @@ struct RgbColor {
 
 struct ControlInput {
     bool ble_connected = false;
-    float pan_x = 0.0f;      // Left stick X [-1..+1]
-    float tilt_y = 0.0f;     // Left stick Y [-1..+1]
-    float gaze_x = 0.0f;     // Right stick X [-1..+1]
-    float gaze_y = 0.0f;     // Right stick Y [-1..+1]
+    float pan_x = 0.0f;
+    float tilt_y = 0.0f;
+    float gaze_x = 0.0f;
+    float gaze_y = 0.0f;
     bool wink_left = false;
     bool wink_right = false;
     bool manual_mode = false;
@@ -69,13 +55,27 @@ class GrokFaceEngine {
 public:
     static constexpr int kWidth = 320;
     static constexpr int kHeight = 240;
+    static constexpr int kRingN = 72;
+    static constexpr int kShapeCount = 16;
+    static constexpr int kThemeCount = 8;
 
     GrokFaceEngine();
+    ~GrokFaceEngine();
 
     void set_expression(grok_ble::ExpressionId expr);
     void next_expression();
     void prev_expression();
-    grok_ble::ExpressionId expression() const { return expr_; }
+    grok_ble::ExpressionId expression() const { return state_; }
+
+    void set_shape(int idx, bool boing = true);
+    void next_shape();
+    int shape_index() const { return base_shape_; }
+    const char *shape_name() const;
+
+    void set_theme(int idx);
+    void next_theme();
+    int theme_index() const { return theme_; }
+    const char *theme_name() const;
 
     void trigger_blink();
     void trigger_nod();
@@ -87,83 +87,112 @@ public:
 
     void update(const ControlInput &in, float dt);
 
-    // Renders a crisp anti-aliased 320x240 RGB565 frame (big-endian or little-endian byte order)
     void render_rgb565(uint16_t *fb, bool byte_swap_for_spi, bool ble_connected, bool wifi_online) const;
 
     ServoCommand servo_target() const { return servo_cmd_; }
     RgbColor ambient_rgb() const;
 
-    // Expose rendered eye centers (for touch eye-protect hysteresis & tests)
-    void eye_centers(float &lx, float &ly, float &rx, float &ry) const {
-        lx = last_lx_; ly = last_ly_; rx = last_rx_; ry = last_ry_;
-    }
-
 private:
-    grok_ble::ExpressionId expr_ = grok_ble::EXPR_NEUTRAL;
+    struct ShapeData {
+        const char *name;
+        float pts[kRingN * 2];
+        float eye_ax, eye_ay, eye_scale;
+    };
+
+    struct OrbitTrail {
+        float ux, uy, uz;
+        float vx, vy, vz;
+        float radius;
+        float phase;
+        float speed;
+        float arc;
+        float prec;
+        float width;
+        uint8_t r, g, b;
+    };
+
+    struct Particle {
+        bool active = false;
+        bool is_z = false;
+        float x = 0, y = 0, vx = 0, vy = 0;
+        float r = 0.08f;
+        float age = 0, life = 1.0f, drag = 2.0f;
+        uint8_t cr = 255, cg = 255, cb = 255;
+    };
+
+    ShapeData shapes_[kShapeCount];
+    float bang_pts_[kRingN * 2];
+    float dot_pts_[kRingN * 2];
+
+    // Live 72-vertex spring ring (jelly wobble!)
+    float p_[kRingN * 2];
+    float v_[kRingN * 2];
+    float t_[kRingN * 2];
+
+    grok_ble::ExpressionId state_ = grok_ble::EXPR_IDLE;
+    int base_shape_ = 0;   // Circle
+    int cur_shape_ = 0;
+    int theme_ = 0;        // Grok Dark (crisp white on pitch black)
     bool manual_mode_ = false;
     float time_s_ = 0.0f;
     float idle_s_ = 0.0f;
-    uint32_t rng_ = 0x13579BDFu;
+    uint32_t rng_ = 0x2468ACE1u;
 
-    // 6-track springs
-    Spring1D sp_gaze_x_;
-    Spring1D sp_gaze_y_;
-    Spring1D sp_offset_x_;
-    Spring1D sp_offset_y_;
-    Spring1D sp_roll_;
-    Spring1D sp_scale_;
-    Spring1D sp_squash_;  // >0 = wider/shorter, <0 = taller/narrower
+    // 120Hz springs (matching Grok Bot physics)
+    Spring1D sp_scale_, sp_sx_, sp_sy_;
+    Spring1D sp_x_, sp_y_, sp_rot_;
+    Spring1D sp_look_x_, sp_look_y_;
+    Spring1D sp_ew_, sp_eh_, sp_erot_, sp_edy_, sp_egap_;
+    Spring1D sp_eye_op_, sp_open_l_, sp_open_r_;
+    Spring1D sp_eye_ax_, sp_eye_ay_, sp_eye_scale_;
+    Spring1D sp_dots_, sp_bang_dot_, sp_badge_, sp_trails_, sp_blush_;
+    Spring1D sp_happy_curve_;
 
-    // Eye-shape springs
-    Spring1D sp_w_;
-    Spring1D sp_h_;
-    Spring1D sp_curve_;
-    Spring1D sp_top_lid_;
-    Spring1D sp_bot_lid_;
-    Spring1D sp_lid_tilt_;
-    Spring1D sp_asym_;
-    Spring1D sp_blush_;
-    Spring1D sp_wink_l_;  // 0..1 protective left-eye closure
-    Spring1D sp_wink_r_;  // 0..1 protective right-eye closure
-    Spring1D sp_glow_r_;
-    Spring1D sp_glow_g_;
-    Spring1D sp_glow_b_;
+    // 3D tumble spin state
+    bool spin_active_ = false;
+    float spin_start_ = 0.0f;
+    float spin_dur_ = 1.05f;
+    float spin_dir_ = 1.0f;
+    float spin_turns_ = 1.0f;
+    float spin_tilt_rad_ = 0.0f;
+    float spin_from_phi_ = 0.0f;
 
-    // Blink scheduler
-    float blink_timer_ = 2.6f;
-    float blink_phase_ = -1.0f; // >=0 active blink progress in seconds
-    bool double_blink_pending_ = false;
+    // Autonomous timers
+    float next_blink_t_ = 1.8f;
+    float blink_reopen_t_ = -1.0f;
+    bool double_blink_ = false;
+    float next_look_t_ = 1.5f;
+    float next_work_morph_t_ = 0.0f;
+    int work_morph_idx_ = 0;
+    float next_sleep_z_t_ = 0.0f;
+    float next_alert_kick_t_ = 0.0f;
+    float next_trick_t_ = 8.0f;
+    float pet_timer_ = 0.0f;
+    bool prev_screen_touch_ = false;
 
-    // Action clips
+    // Servo clips
     float nod_t_ = -1.0f;
     float wiggle_t_ = -1.0f;
-    float pet_timer_ = 0.0f;
-
-    // Idle choreography (weighted clips like Grok Bot Idle_B / Idle_D / Idle_A + drowsy dip)
-    float idle_clip_timer_ = 2.4f;
-    float idle_gaze_x_ = 0.0f;
-    float idle_gaze_y_ = 0.0f;
-    float idle_roll_ = 0.0f;
-    int idle_looks_since_wonder_ = 0;
-    float drowsy_dip_t_ = -1.0f;
-
-    // Screen-touch eye protection hysteresis
-    int touch_protect_eye_ = 0; // 0=none, 1=left, 2=right
-
-    // Servo integration (smooth virtual neck position)
     float servo_yaw_ = 0.0f;
     float servo_pitch_ = 18.0f;
     ServoCommand servo_cmd_;
 
-    // Cached eye screen positions for touch proximity / debug
-    mutable float last_lx_ = 108.0f;
-    mutable float last_ly_ = 120.0f;
-    mutable float last_rx_ = 212.0f;
-    mutable float last_ry_ = 120.0f;
+    OrbitTrail trails_[6];
+    Particle particles_[24];
+    uint8_t *body_cov_ = nullptr; // 320*240 coverage buffer for crisp AA clipping
 
     float rand_unit();
     float rand_range(float a, float b);
-    static EyeStyle style_for(grok_ble::ExpressionId id);
+    void build_all_shapes();
+    void init_trails();
+    void morph_to_shape(int idx, bool boing);
+    void morph_to_raw(const float *raw_pts, bool boing);
+    void squash(float amount);
+    void start_spin(float dir = 1.0f, float turns = 1.0f, float dur = 1.0f);
+    void spawn_particle(float x, float y, float vx, float vy, float r, float life, float drag,
+                        uint8_t cr, uint8_t cg, uint8_t cb, bool is_z = false);
+    void spawn_burst(int count);
+    void set_eye_pose(int pose_id);
 };
 
 }  // namespace grok

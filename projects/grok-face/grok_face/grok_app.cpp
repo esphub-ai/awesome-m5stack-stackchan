@@ -42,19 +42,19 @@ static int cmd_grok(int argc, char **argv, eh_out_t *out) {
             eh_outf(out, "ok: blink\n");
             return 0;
         }
-        if (strcmp(argv[1], "nod") == 0) {
+        if (strcmp(argv[1], "nod") == 0 || strcmp(argv[1], "shape") == 0) {
             g_cli_action = grok_ble::ACT_NOD;
-            eh_outf(out, "ok: nod\n");
+            eh_outf(out, "ok: nod + next shape\n");
             return 0;
         }
-        if (strcmp(argv[1], "wiggle") == 0 || strcmp(argv[1], "bounce") == 0) {
+        if (strcmp(argv[1], "wiggle") == 0 || strcmp(argv[1], "bounce") == 0 || strcmp(argv[1], "spin") == 0) {
             g_cli_action = grok_ble::ACT_BOUNCE_WIGGLE;
-            eh_outf(out, "ok: bounce_wiggle\n");
+            eh_outf(out, "ok: 3D tumble spin\n");
             return 0;
         }
-        if (strcmp(argv[1], "home") == 0) {
+        if (strcmp(argv[1], "home") == 0 || strcmp(argv[1], "theme") == 0) {
             g_cli_action = grok_ble::ACT_CENTER_HOME;
-            eh_outf(out, "ok: center_home\n");
+            eh_outf(out, "ok: next theme + home\n");
             return 0;
         }
         if (strcmp(argv[1], "bootloader") == 0) {
@@ -71,8 +71,10 @@ static int cmd_grok(int argc, char **argv, eh_out_t *out) {
         }
     }
     grok::ServoCommand sv = g_engine.servo_target();
-    eh_outf(out, "expr=%s manual=%d ble=%d yaw=%.1f pitch=%.1f\n",
+    eh_outf(out, "state=%s shape=%s theme=%s manual=%d ble=%d yaw=%.1f pitch=%.1f\n",
             grok_ble::expression_name((uint8_t)g_engine.expression()),
+            g_engine.shape_name(),
+            g_engine.theme_name(),
             g_engine.manual_mode() ? 1 : 0,
             g_ble.is_connected() ? 1 : 0,
             sv.yaw_deg, sv.pitch_deg);

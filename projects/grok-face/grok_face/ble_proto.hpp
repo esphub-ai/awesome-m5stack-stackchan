@@ -6,11 +6,6 @@ namespace grok_ble {
 
 static constexpr const char *kDeviceName = "StackChan-Grok";
 
-// 128-bit UUIDs (standard string form):
-// Service: a8e50001-7c3b-4f92-9a1e-5b74c20f8d10
-// Ctrl:    a8e50002-7c3b-4f92-9a1e-5b74c20f8d10
-// Status:  a8e50003-7c3b-4f92-9a1e-5b74c20f8d10
-// NimBLE 128-bit UUIDs are stored little-endian (reversed byte order).
 static constexpr uint8_t kSvcUuid128[16] = {
     0x10, 0x8d, 0x0f, 0xc2, 0x74, 0x5b, 0x1e, 0x9a,
     0x92, 0x4f, 0x3b, 0x7c, 0x01, 0x00, 0xe5, 0xa8,
@@ -41,58 +36,58 @@ enum BtnBits : uint8_t {
 enum ActionCmd : uint8_t {
     ACT_NONE          = 0,
     ACT_BLINK         = 1,
-    ACT_NOD           = 2,
-    ACT_BOUNCE_WIGGLE = 3,
-    ACT_CENTER_HOME   = 4,
-    ACT_EXPR_PREV     = 5,
-    ACT_EXPR_NEXT     = 6,
+    ACT_NOD           = 2, // L3: Nod + morph next body shape!
+    ACT_BOUNCE_WIGGLE = 3, // R3: 3D tumble spin + starburst bounce!
+    ACT_CENTER_HOME   = 4, // Center short: Next color theme + blink + servo home!
+    ACT_EXPR_PREV     = 5, // L short: Previous Grok state
+    ACT_EXPR_NEXT     = 6, // R short: Next Grok state
 };
 
 enum ExpressionId : uint8_t {
-    EXPR_NEUTRAL   = 0,
+    EXPR_IDLE      = 0,
     EXPR_HAPPY     = 1,
-    EXPR_SURPRISED = 2,
-    EXPR_CURIOUS   = 3,
-    EXPR_ANGRY     = 4,
-    EXPR_DROWSY    = 5,
-    EXPR_RECOIL    = 6,
-    EXPR_PROTECT   = 7,
-    EXPR_EXCITED   = 8,
+    EXPR_WORKING   = 2,
+    EXPR_THINKING  = 3,
+    EXPR_CELEBRATE = 4,
+    EXPR_SURPRISED = 5,
+    EXPR_ALERT     = 6,
+    EXPR_NOTIFY    = 7,
+    EXPR_SLEEPING  = 8,
     EXPR_COUNT     = 9,
 };
 
 static inline const char *expression_name(uint8_t id) {
     static const char *kNames[EXPR_COUNT] = {
-        "NEUTRAL", "HAPPY", "SURPRISED", "CURIOUS", "ANGRY",
-        "DROWSY", "RECOIL", "PROTECT", "EXCITED",
+        "IDLE", "HAPPY", "WORKING", "THINKING", "CELEBRATE",
+        "SURPRISED", "ALERT", "NOTIFY", "SLEEPING",
     };
     return (id < EXPR_COUNT) ? kNames[id] : "UNKNOWN";
 }
 
 struct __attribute__((packed)) CtrlPacket {
-    uint8_t magic;       // kCtrlMagic
-    uint8_t version;     // kProtoVer
-    uint8_t seq;         // monotonic packet counter
-    int8_t  pan_x;       // Left stick X [-100..+100] -> neck yaw
-    int8_t  tilt_y;      // Left stick Y [-100..+100] -> neck pitch
-    int8_t  gaze_x;      // Right stick X [-100..+100] -> eye gaze X
-    int8_t  gaze_y;      // Right stick Y [-100..+100] -> eye gaze Y
-    uint8_t buttons;     // BtnBits
-    uint8_t expr_cmd;    // 0xFF = unchanged, 0..8 = direct set
-    uint8_t action_cmd;  // ActionCmd
-    uint8_t action_seq;  // increments only on new discrete action
-    uint8_t checksum;    // XOR of bytes 0..10
+    uint8_t magic;
+    uint8_t version;
+    uint8_t seq;
+    int8_t  pan_x;
+    int8_t  tilt_y;
+    int8_t  gaze_x;
+    int8_t  gaze_y;
+    uint8_t buttons;
+    uint8_t expr_cmd;
+    uint8_t action_cmd;
+    uint8_t action_seq;
+    uint8_t checksum;
 };
 
 struct __attribute__((packed)) StatusPacket {
-    uint8_t magic;       // kStatusMagic
-    uint8_t version;     // kProtoVer
-    uint8_t expr_id;     // ExpressionId
-    uint8_t flags;       // bit0: manual_mode, bit1: wifi_online, bit2: head_touched
-    int8_t  yaw_deg;     // [-90..+90]
-    int8_t  pitch_deg;   // [0..90]
-    uint8_t battery_pct; // 0..100 or 255
-    uint8_t checksum;    // XOR of bytes 0..6
+    uint8_t magic;
+    uint8_t version;
+    uint8_t expr_id;
+    uint8_t flags;
+    int8_t  yaw_deg;
+    int8_t  pitch_deg;
+    uint8_t battery_pct;
+    uint8_t checksum;
 };
 
 static inline uint8_t xor_checksum(const uint8_t *data, int len) {
