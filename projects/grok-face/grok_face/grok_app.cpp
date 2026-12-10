@@ -24,6 +24,8 @@ static grok::GrokBlePeripheral g_ble;
 
 static volatile int g_cli_expr = -1;
 static volatile int g_cli_action = 0;
+static volatile bool g_req_poweroff = false;
+static volatile bool g_pwr_short_evt = false;
 
 // Shared lock-free sensor & LED state between Core 0 (I2C) and Core 1 (60+ FPS render)
 static volatile bool g_hw_ready = false;
@@ -80,6 +82,11 @@ static int cmd_grok(int argc, char **argv, eh_out_t *out) {
             eh_enter_bootloader();
             return 0;
         }
+        if (strcmp(argv[1], "poweroff") == 0 || strcmp(argv[1], "off") == 0) {
+            eh_outf(out, "powering off StackChan...\n");
+            g_req_poweroff = true;
+            return 0;
+        }
         for (uint8_t i = 0; i < grok_ble::EXPR_COUNT; ++i) {
             if (strcasecmp(argv[1], grok_ble::expression_name(i)) == 0) {
                 g_cli_expr = (int)i;
@@ -115,6 +122,13 @@ static void grok_io_task(void *arg) {
         g_touch_y = touch.screen_y;
         g_touch_head = touch.head_touched;
         g_battery_pct = bat;
+
+        if (touch.power_long_press || g_req_poweroff) {
+            g_req_poweroff = false;
+            g_hw.power_off();
+        } else if (touch.power_short_press) {
+            g_pwr_short_evt = true;
+        }
 
         g_hw.set_rgb_all(g_target_rgb_r, g_target_rgb_g, g_target_rgb_b);
         vTaskDelay(pdMS_TO_TICKS(25)); // 40 Hz touch/sensor polling
@@ -195,7 +209,16 @@ static void grok_render_task(void *arg) {
             }
         }
 
-        // 3. Apply any EspHub CLI requests
+        // 3. Apply any Power-key short press or EspHub CLI requests
+        if (g_pwr_short_evt) {
+            g_pwr_short_evt = false;
+            if (g_engine.expression() == grok_ble::EXPR_SLEEPING) {
+                g_engine.set_expression(grok_ble::EXPR_IDLE);
+                g_engine.trigger_blink();
+            } else {
+                g_engine.set_expression(grok_ble::EXPR_SLEEPING);
+            }
+        }
         int ce = g_cli_expr;
         if (ce >= 0) {
             g_cli_expr = -1;

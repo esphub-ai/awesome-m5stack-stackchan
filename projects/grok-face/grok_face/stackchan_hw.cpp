@@ -148,7 +148,13 @@ void StackChanHW::init_axp2101() {
     i2c_write_reg(dev_axp_, 0x90, 0xBF);
     i2c_write_reg(dev_axp_, 0x94, 28);
     i2c_write_reg(dev_axp_, 0x95, 28);
-    i2c_write_reg(dev_axp_, 0x27, 0x00);
+    i2c_write_reg(dev_axp_, 0x27, 0x00); // IRQLEVEL=1.0s (long press), OFFLEVEL=4s (hard force off)
+    // Enable AXP2101 PWRON short-press (bit3) & long-press (bit2) IRQs and clear stale boot flags
+    uint8_t inten1 = 0;
+    if (i2c_read_regs(dev_axp_, 0x41, &inten1, 1) == ESP_OK) {
+        i2c_write_reg(dev_axp_, 0x41, (uint8_t)(inten1 | 0x0C));
+    }
+    i2c_write_reg(dev_axp_, 0x49, 0xFF);
     set_backlight(0);
 }
 
@@ -465,8 +471,18 @@ void StackChanHW::poll_sensors(TouchSample &out, uint8_t &battery_pct) {
         }
     }
 
-    // 3. AXP2101 battery % (poll every 5s)
+    // 3. AXP2101 power button IRQ (ignore first 2.5s after boot so power-on press never re-triggers)
     int64_t now = esp_timer_get_time();
+    uint8_t irq1 = 0;
+    if (i2c_read_regs(dev_axp_, 0x49, &irq1, 1) == ESP_OK && (irq1 & 0x0C)) {
+        i2c_write_reg(dev_axp_, 0x49, (uint8_t)(irq1 & 0x0C)); // write-1-to-clear
+        if (now > 2500000LL) {
+            if (irq1 & 0x04) out.power_long_press = true;
+            if (irq1 & 0x08) out.power_short_press = true;
+        }
+    }
+
+    // 4. AXP2101 battery % (poll every 5s)
     if (last_bat_us_ == 0 || (now - last_bat_us_) > 5000000LL) {
         last_bat_us_ = now;
         uint8_t lvl = 0;
@@ -475,6 +491,39 @@ void StackChanHW::poll_sensors(TouchSample &out, uint8_t &battery_pct) {
         }
     }
     battery_pct = cached_bat_;
+}
+
+void StackChanHW::power_off() {
+    ESP_LOGI(TAG, "Graceful power-off requested (AXP2101 soft shutdown)");
+    // 1. Release servo torque
+    if (servo_ok_) {
+        scs_write_byte(1, 40, 0);
+        scs_write_byte(2, 40, 0);
+    }
+    // 2. Turn off 12 RGB LEDs and cut PY32 servo VM power (pin 0 LOW)
+    if (py32_ok_) {
+        uint8_t zeros[24] = {};
+        i2c_write_bytes(dev_py32_, 0x30, zeros, sizeof(zeros));
+        i2c_write_reg(dev_py32_, 0x24, (uint8_t)(12 | (1u << 6)));
+        uint8_t cur = 0;
+        if (i2c_read_regs(dev_py32_, 0x05, &cur, 1) == ESP_OK) {
+            i2c_write_reg(dev_py32_, 0x05, (uint8_t)(cur & ~1u));
+        }
+    }
+    // 3. Turn off LCD backlight and panel
+    set_backlight(0);
+    if (panel_) {
+        esp_lcd_panel_disp_on_off(static_cast<esp_lcd_panel_handle_t>(panel_), false);
+    }
+    vTaskDelay(pdMS_TO_TICKS(80));
+    // 4. Trigger AXP2101 soft power-off (reg 0x10 bit 0 = 1)
+    uint8_t common_cfg = 0;
+    if (i2c_read_regs(dev_axp_, 0x10, &common_cfg, 1) == ESP_OK) {
+        i2c_write_reg(dev_axp_, 0x10, (uint8_t)(common_cfg | 0x01));
+    } else {
+        i2c_write_reg(dev_axp_, 0x10, 0x01);
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
 }
 
 uint16_t *StackChanHW::alloc_framebuffer() {

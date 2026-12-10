@@ -10,6 +10,8 @@ struct TouchSample {
     int screen_x = -1;
     int screen_y = -1;
     bool head_touched = false;
+    bool power_short_press = false;
+    bool power_long_press = false;
 };
 
 class StackChanHW {
@@ -36,8 +38,11 @@ public:
     // Update all 12 RGB LEDs on PY32 IO Expander
     void set_rgb_all(uint8_t r, uint8_t g, uint8_t b);
 
-    // Poll FT6336 touchscreen + Si12T head touch + AXP2101 battery (rate-limited internally)
+    // Poll FT6336 touchscreen + Si12T head touch + AXP2101 battery & power key
     void poll_sensors(TouchSample &out, uint8_t &battery_pct);
+
+    // Graceful shutdown: disable servo torque, turn off LEDs & LCD, trigger AXP2101 soft power-off
+    void power_off();
 
     uint16_t *alloc_framebuffer();
 
