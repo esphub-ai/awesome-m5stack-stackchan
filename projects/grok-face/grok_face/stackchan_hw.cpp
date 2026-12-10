@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
@@ -184,14 +185,39 @@ void StackChanHW::reset_ili9342() {
     vTaskDelay(pdMS_TO_TICKS(10));
 }
 
+static bool IRAM_ATTR lcd_on_color_trans_done(esp_lcd_panel_io_handle_t io,
+                                              esp_lcd_panel_io_event_data_t *edata,
+                                              void *user_ctx) {
+    (void)io;
+    (void)edata;
+    BaseType_t woken = pdFALSE;
+    auto sem = static_cast<SemaphoreHandle_t>(user_ctx);
+    if (sem) {
+        xSemaphoreGiveFromISR(sem, &woken);
+    }
+    return woken == pdTRUE;
+}
+
 void StackChanHW::init_display() {
+    SemaphoreHandle_t sem = xSemaphoreCreateBinary();
+    xSemaphoreGive(sem); // initially free
+    dma_done_sem_ = sem;
+
+    const size_t stripe_bytes = (size_t)kWidth * kStripeRows * sizeof(uint16_t);
+    for (int i = 0; i < 2; ++i) {
+        dma_stripes_[i] = static_cast<uint16_t *>(heap_caps_malloc(stripe_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+        if (!dma_stripes_[i]) {
+            ESP_LOGE(TAG, "Failed to alloc internal DMA stripe %d (%u bytes)", i, (unsigned)stripe_bytes);
+        }
+    }
+
     spi_bus_config_t buscfg = {};
     buscfg.mosi_io_num = kSpiMosi;
     buscfg.miso_io_num = GPIO_NUM_NC;
     buscfg.sclk_io_num = kSpiSclk;
     buscfg.quadwp_io_num = GPIO_NUM_NC;
     buscfg.quadhd_io_num = GPIO_NUM_NC;
-    buscfg.max_transfer_sz = kWidth * kHeight * sizeof(uint16_t);
+    buscfg.max_transfer_sz = stripe_bytes + 64;
     ESP_ERROR_CHECK(spi_bus_initialize(kSpiHost, &buscfg, SPI_DMA_CH_AUTO));
 
     esp_lcd_panel_io_handle_t io = nullptr;
@@ -200,9 +226,11 @@ void StackChanHW::init_display() {
     io_cfg.dc_gpio_num = kLcdDc;
     io_cfg.spi_mode = 2;
     io_cfg.pclk_hz = 40 * 1000 * 1000;
-    io_cfg.trans_queue_depth = 10;
+    io_cfg.trans_queue_depth = 4;
     io_cfg.lcd_cmd_bits = 8;
     io_cfg.lcd_param_bits = 8;
+    io_cfg.on_color_trans_done = lcd_on_color_trans_done;
+    io_cfg.user_ctx = sem;
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(kSpiHost, &io_cfg, &io));
 
     esp_lcd_panel_handle_t panel = nullptr;
@@ -460,7 +488,30 @@ uint16_t *StackChanHW::alloc_framebuffer() {
 
 void StackChanHW::flush_frame(const uint16_t *fb) {
     if (!panel_ || !fb) return;
-    esp_lcd_panel_draw_bitmap(static_cast<esp_lcd_panel_handle_t>(panel_), 0, 0, kWidth, kHeight, fb);
+    auto panel = static_cast<esp_lcd_panel_handle_t>(panel_);
+    auto sem = static_cast<SemaphoreHandle_t>(dma_done_sem_);
+    if (!dma_stripes_[0] || !dma_stripes_[1] || !sem) {
+        esp_lcd_panel_draw_bitmap(panel, 0, 0, kWidth, kHeight, fb);
+        return;
+    }
+
+    int idx = 0;
+    for (int y = 0; y < kHeight; y += kStripeRows) {
+        int rows = std::min(kStripeRows, kHeight - y);
+        uint16_t *dst = dma_stripes_[idx & 1];
+        memcpy(dst, fb + (size_t)y * kWidth, (size_t)rows * kWidth * sizeof(uint16_t));
+        xSemaphoreTake(sem, pdMS_TO_TICKS(100));
+        esp_err_t err = esp_lcd_panel_draw_bitmap(panel, 0, y, kWidth, y + rows, dst);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "draw_bitmap y=%d failed: %s", y, esp_err_to_name(err));
+            xSemaphoreGive(sem);
+            return;
+        }
+        idx++;
+    }
+    // Wait for the last stripe to finish so the caller can safely reuse fb
+    xSemaphoreTake(sem, pdMS_TO_TICKS(100));
+    xSemaphoreGive(sem);
 }
 
 }  // namespace grok

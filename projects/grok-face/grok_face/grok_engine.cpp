@@ -693,7 +693,7 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
         servo_yaw_ = clampf(servo_yaw_ - in.pan_x * 95.0f * dt, -72.0f, 72.0f);
     }
     if (fabsf(in.tilt_y) > 0.06f) {
-        servo_pitch_ = clampf(servo_pitch_ + in.tilt_y * 75.0f * dt, 4.0f, 64.0f);
+        servo_pitch_ = clampf(servo_pitch_ - in.tilt_y * 75.0f * dt, 4.0f, 64.0f);
     }
 
     // Gaze control from sticks / touchscreen / autonomous Grok Bot behavior
@@ -705,9 +705,9 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
         sp_rot_.set(in.gaze_x * 12.0f);
     } else if (fabsf(in.pan_x) > 0.06f || fabsf(in.tilt_y) > 0.06f) {
         sp_look_x_.set(clampf(in.pan_x * 0.85f, -1.0f, 1.0f));
-        sp_look_y_.set(clampf(-in.tilt_y * 0.70f, -1.0f, 1.0f));
+        sp_look_y_.set(clampf(in.tilt_y * 0.70f, -1.0f, 1.0f));
         sp_x_.set(in.pan_x * 1.2f);
-        sp_y_.set(-in.tilt_y * 0.9f);
+        sp_y_.set(in.tilt_y * 0.9f);
         sp_rot_.set(in.pan_x * 7.0f);
     } else if (in.screen_touched && in.screen_touch_x >= 0) {
         float lx = clampf(((float)in.screen_touch_x - 160.0f) / 110.0f, -1.0f, 1.0f);

@@ -42,6 +42,9 @@ private:
     void *dev_si12t_ = nullptr;
     void *panel_io_ = nullptr;
     void *panel_ = nullptr;
+    void *dma_done_sem_ = nullptr;
+    uint16_t *dma_stripes_[2] = {nullptr, nullptr};
+    static constexpr int kStripeRows = 20; // 320 * 20 * 2 = 12,800 bytes in internal DMA SRAM (matches official StackChan)
 
     bool py32_ok_ = false;
     bool si12t_ok_ = false;
