@@ -1,0 +1,208 @@
+#include "grok_app.hpp"
+
+#include <cmath>
+#include <cstring>
+
+#include "eh_agent.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "ble_proto.hpp"
+#include "grok_ble.hpp"
+#include "grok_engine.hpp"
+#include "stackchan_hw.hpp"
+
+namespace {
+
+static const char *TAG = "GROK_APP";
+
+static grok::StackChanHW g_hw;
+static grok::GrokFaceEngine g_engine;
+static grok::GrokBlePeripheral g_ble;
+
+static volatile int g_cli_expr = -1;
+static volatile int g_cli_action = 0;
+
+static int cmd_grok(int argc, char **argv, eh_out_t *out) {
+    if (argc >= 2) {
+        if (strcmp(argv[1], "next") == 0) {
+            g_cli_action = grok_ble::ACT_EXPR_NEXT;
+            eh_outf(out, "ok: next expression\n");
+            return 0;
+        }
+        if (strcmp(argv[1], "prev") == 0) {
+            g_cli_action = grok_ble::ACT_EXPR_PREV;
+            eh_outf(out, "ok: prev expression\n");
+            return 0;
+        }
+        if (strcmp(argv[1], "blink") == 0) {
+            g_cli_action = grok_ble::ACT_BLINK;
+            eh_outf(out, "ok: blink\n");
+            return 0;
+        }
+        if (strcmp(argv[1], "nod") == 0) {
+            g_cli_action = grok_ble::ACT_NOD;
+            eh_outf(out, "ok: nod\n");
+            return 0;
+        }
+        if (strcmp(argv[1], "wiggle") == 0 || strcmp(argv[1], "bounce") == 0) {
+            g_cli_action = grok_ble::ACT_BOUNCE_WIGGLE;
+            eh_outf(out, "ok: bounce_wiggle\n");
+            return 0;
+        }
+        if (strcmp(argv[1], "home") == 0) {
+            g_cli_action = grok_ble::ACT_CENTER_HOME;
+            eh_outf(out, "ok: center_home\n");
+            return 0;
+        }
+        if (strcmp(argv[1], "bootloader") == 0) {
+            eh_outf(out, "entering EspHub Bootloader...\n");
+            eh_enter_bootloader();
+            return 0;
+        }
+        for (uint8_t i = 0; i < grok_ble::EXPR_COUNT; ++i) {
+            if (strcasecmp(argv[1], grok_ble::expression_name(i)) == 0) {
+                g_cli_expr = (int)i;
+                eh_outf(out, "ok: expr=%s\n", grok_ble::expression_name(i));
+                return 0;
+            }
+        }
+    }
+    grok::ServoCommand sv = g_engine.servo_target();
+    eh_outf(out, "expr=%s manual=%d ble=%d yaw=%.1f pitch=%.1f\n",
+            grok_ble::expression_name((uint8_t)g_engine.expression()),
+            g_engine.manual_mode() ? 1 : 0,
+            g_ble.is_connected() ? 1 : 0,
+            sv.yaw_deg, sv.pitch_deg);
+    return 0;
+}
+
+static void grok_render_task(void *arg) {
+    (void)arg;
+    g_hw.init();
+    g_ble.init();
+
+    uint16_t *fb = g_hw.alloc_framebuffer();
+    if (!fb) {
+        ESP_LOGE(TAG, "Failed to allocate 320x240 RGB565 framebuffer!");
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    ESP_LOGI(TAG, "StackChan Grok Face running (320x240, BLE '%s')", grok_ble::kDeviceName);
+
+    int64_t prev_us = esp_timer_get_time();
+    int64_t last_status_us = 0;
+    uint8_t last_sent_expr = 0xFF;
+    uint8_t battery_pct = 255;
+
+    while (true) {
+        int64_t now_us = esp_timer_get_time();
+        float dt = (float)(now_us - prev_us) / 1000000.0f;
+        prev_us = now_us;
+        if (dt < 0.002f) dt = 0.002f;
+        if (dt > 0.05f)  dt = 0.05f;
+
+        // 1. Poll local sensors (touchscreen, head touch, battery)
+        grok::TouchSample touch = {};
+        g_hw.poll_sensors(touch, battery_pct);
+
+        // 2. Poll BLE joystick packets
+        grok::ControlInput in = {};
+        in.ble_connected = g_ble.is_connected();
+        in.head_touched = touch.head_touched;
+        in.screen_touched = touch.screen_touched;
+        in.screen_touch_x = touch.screen_x;
+        in.screen_touch_y = touch.screen_y;
+
+        grok_ble::CtrlPacket pkt = {};
+        bool new_action = false;
+        if (g_ble.get_latest_ctrl(pkt, new_action)) {
+            in.pan_x = (float)pkt.pan_x / 100.0f;
+            in.tilt_y = (float)pkt.tilt_y / 100.0f;
+            in.gaze_x = (float)pkt.gaze_x / 100.0f;
+            in.gaze_y = (float)pkt.gaze_y / 100.0f;
+            in.wink_left = (pkt.buttons & grok_ble::BTN_WINK_LEFT) != 0;
+            in.wink_right = (pkt.buttons & grok_ble::BTN_WINK_RIGHT) != 0;
+            in.manual_mode = (pkt.buttons & grok_ble::BTN_MANUAL_MODE) != 0;
+            g_engine.set_manual_mode(in.manual_mode);
+
+            if (new_action) {
+                if (pkt.expr_cmd < grok_ble::EXPR_COUNT) {
+                    g_engine.set_expression(static_cast<grok_ble::ExpressionId>(pkt.expr_cmd));
+                }
+                switch (pkt.action_cmd) {
+                    case grok_ble::ACT_BLINK:         g_engine.trigger_blink(); break;
+                    case grok_ble::ACT_NOD:           g_engine.trigger_nod(); break;
+                    case grok_ble::ACT_BOUNCE_WIGGLE: g_engine.trigger_bounce_wiggle(); break;
+                    case grok_ble::ACT_CENTER_HOME:   g_engine.trigger_center_home(); break;
+                    case grok_ble::ACT_EXPR_PREV:     g_engine.prev_expression(); break;
+                    case grok_ble::ACT_EXPR_NEXT:     g_engine.next_expression(); break;
+                    default: break;
+                }
+            }
+        }
+
+        // 3. Apply any EspHub CLI requests
+        int ce = g_cli_expr;
+        if (ce >= 0) {
+            g_cli_expr = -1;
+            g_engine.set_expression(static_cast<grok_ble::ExpressionId>(ce));
+        }
+        int ca = g_cli_action;
+        if (ca != 0) {
+            g_cli_action = 0;
+            switch (ca) {
+                case grok_ble::ACT_BLINK:         g_engine.trigger_blink(); break;
+                case grok_ble::ACT_NOD:           g_engine.trigger_nod(); break;
+                case grok_ble::ACT_BOUNCE_WIGGLE: g_engine.trigger_bounce_wiggle(); break;
+                case grok_ble::ACT_CENTER_HOME:   g_engine.trigger_center_home(); break;
+                case grok_ble::ACT_EXPR_PREV:     g_engine.prev_expression(); break;
+                case grok_ble::ACT_EXPR_NEXT:     g_engine.next_expression(); break;
+                default: break;
+            }
+        }
+
+        // 4. Step animation engine & drive LCD + servos + RGB strip
+        g_engine.update(in, dt);
+        g_engine.render_rgb565(fb, true, in.ble_connected, eh_connected());
+        g_hw.flush_frame(fb);
+
+        grok::ServoCommand sv = g_engine.servo_target();
+        g_hw.set_servos(sv.yaw_deg, sv.pitch_deg, 28);
+
+        grok::RgbColor rgb = g_engine.ambient_rgb();
+        g_hw.set_rgb_all(rgb.r, rgb.g, rgb.b);
+
+        // 5. Notify BLE status back to AtomS3R Joystick on expr change or every 400ms
+        uint8_t cur_expr = (uint8_t)g_engine.expression();
+        if (in.ble_connected && (cur_expr != last_sent_expr || (now_us - last_status_us) >= 400000LL)) {
+            last_sent_expr = cur_expr;
+            last_status_us = now_us;
+            grok_ble::StatusPacket st = {};
+            st.expr_id = cur_expr;
+            st.flags = (g_engine.manual_mode() ? 1u : 0u) |
+                       (eh_connected() ? 2u : 0u) |
+                       (touch.head_touched ? 4u : 0u);
+            st.yaw_deg = (int8_t)lroundf(sv.yaw_deg);
+            st.pitch_deg = (int8_t)lroundf(sv.pitch_deg);
+            st.battery_pct = battery_pct;
+            g_ble.notify_status(st);
+        }
+
+        // Target ~45-60 FPS while yielding cleanly to Wi-Fi/BLE/EspHub on Core 0
+        int64_t spent_ms = (esp_timer_get_time() - now_us) / 1000LL;
+        int delay_ms = 18 - (int)spent_ms;
+        if (delay_ms < 2) delay_ms = 2;
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    }
+}
+
+}  // namespace
+
+extern "C" void grok_face_start(void) {
+    eh_cmd_register("grok", "Control Grok Face (status|next|prev|blink|nod|wiggle|home|<expr>|bootloader)", cmd_grok);
+    xTaskCreatePinnedToCore(grok_render_task, "grok_face", 12288, nullptr, 5, nullptr, 1);
+}

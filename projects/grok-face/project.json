@@ -1,0 +1,29 @@
+{
+  "id": "a8e50001-7c3b-4f92-9a1e-5b74c20f8d10",
+  "name": "Grok Bot Animated Face",
+  "description": "Procedural 60 FPS Grok Bot-inspired animated avatar engine for M5Stack StackChan with 3D sphere-projected foreshortened eyes, 9 spring-morphed expressions, single-eye protective winks, organic idle choreography, synchronized pan/tilt neck servos, 12-LED RGB mood lighting, head-touch and screen-touch reactions, and NimBLE GATT remote control for M5Stack AtomS3R Joystick.",
+  "boards": [
+    "m5stack/stackchan"
+  ],
+  "tags": [
+    "display",
+    "interactive"
+  ],
+  "author_id": "esphub",
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/happy.png"
+    },
+    {
+      "file": "images/angry.png"
+    },
+    {
+      "file": "images/wink.png"
+    }
+  ],
+  "sync_metadata": false
+}
