@@ -1,0 +1,3 @@
+dependencies:
+  grok_face:
+    path: "${EH_PROJECT_DIR}/grok_face"
