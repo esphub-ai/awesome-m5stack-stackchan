@@ -53,9 +53,26 @@ struct ControlInput {
     bool wink_right = false;
     bool manual_mode = false;
     bool head_touched = false;
+    int head_stroke = 0;       // one-shot: +1 stroked with the grain (forehead to back), -1 against it
+    bool head_tap = false;     // one-shot: short pat without a stroke
+    float head_hold_s = 0.0f;  // seconds a hand has rested on the head without stroking
+    bool shaken = false;       // one-shot
+    bool picked_up = false;    // one-shot
+    bool put_down = false;     // one-shot
     bool screen_touched = false;
     int screen_touch_x = -1;
     int screen_touch_y = -1;
+};
+
+// Short reactions layered over the current expression; none of them moves the neck.
+enum Mood : uint8_t {
+    MOOD_NONE = 0,
+    MOOD_CONTENT,   // stroked with the grain
+    MOOD_GRUMPY,    // stroked against the grain
+    MOOD_DROWSY,    // a hand resting on the head
+    MOOD_DIZZY,     // shaken
+    MOOD_STARTLED,  // picked up
+    MOOD_COUNT,
 };
 
 class GrokFaceEngine {
@@ -89,6 +106,9 @@ public:
     void trigger_nod();
     void trigger_bounce_wiggle();
     void trigger_center_home();
+
+    Mood mood() const { return mood_; }
+    const char *mood_name() const;
 
     void set_manual_mode(bool manual) { manual_mode_ = manual; }
     bool manual_mode() const { return manual_mode_; }
@@ -131,6 +151,7 @@ private:
         float r = 0.08f;
         float age = 0, life = 1.0f, drag = 2.0f;
         uint8_t cr = 255, cg = 255, cb = 255;
+        bool is_heart = false;
     };
 
     ShapeData shapes_[kShapeCount];
@@ -160,6 +181,17 @@ private:
     Spring1D sp_eye_ax_, sp_eye_ay_, sp_eye_scale_;
     Spring1D sp_dots_, sp_bang_dot_, sp_badge_, sp_trails_, sp_blush_;
     Spring1D sp_happy_curve_;
+    Spring1D sp_emirror_;  // mirrored eye tilt in degrees (+ = inner corners down, angry)
+    Spring1D sp_dizzy_;    // spiral-eye visibility 0..1
+
+    // Touch / motion reactions
+    Mood mood_ = MOOD_NONE;
+    float mood_t_ = 0.0f;
+    float mood_until_ = -1.0f;  // time_s_ when a timed mood ends; < 0 = untimed
+    float drowsy_p_ = 0.0f;
+    float last_heart_t_ = -10.0f;
+    float heart_side_ = 1.0f;
+    bool prev_head_touch_ = false;
 
     // 3D tumble spin state
     bool spin_active_ = false;
@@ -254,7 +286,7 @@ private:
         CircleDraw circles[40];
         int circle_count = 0;
 
-        CapsuleDraw capsules[128];
+        CapsuleDraw capsules[176];
         int capsule_count = 0;
 
         bool ble_connected = false;
@@ -282,6 +314,11 @@ private:
                         uint8_t cr, uint8_t cg, uint8_t cb, bool is_z = false);
     void spawn_burst(int count);
     void set_eye_pose(int pose_id);
+    void spawn_heart();
+    void start_mood(Mood m, float duration_s);
+    void end_mood();
+    void restore_state_pose();
+    void apply_mood(float dt);
 };
 
 }  // namespace grok

@@ -10,6 +10,9 @@ struct TouchSample {
     int screen_x = -1;
     int screen_y = -1;
     bool head_touched = false;
+    uint8_t head_pads[3] = {0, 0, 0};  // Si12T per-pad intensity 0..3
+    bool accel_ok = false;
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;  // BMI270 acceleration in g
     bool power_short_press = false;
     bool power_long_press = false;
 };
@@ -46,6 +49,11 @@ public:
 
     uint16_t *alloc_framebuffer();
 
+    bool imu_ok() const { return imu_ok_; }
+    bool head_touch_ok() const { return si12t_ok_; }
+    // Low 32 bits of the millisecond clock when a servo position was last commanded.
+    uint32_t last_servo_move_ms() const { return last_servo_move_ms_; }
+
 private:
     void *i2c_bus_ = nullptr;
     void *dev_axp_ = nullptr;
@@ -53,6 +61,7 @@ private:
     void *dev_ft6336_ = nullptr;
     void *dev_py32_ = nullptr;
     void *dev_si12t_ = nullptr;
+    void *imu_ = nullptr;
     void *panel_io_ = nullptr;
     void *panel_ = nullptr;
     void *dma_done_sem_ = nullptr;
@@ -62,6 +71,8 @@ private:
     bool py32_ok_ = false;
     bool si12t_ok_ = false;
     bool servo_ok_ = false;
+    bool imu_ok_ = false;
+    volatile uint32_t last_servo_move_ms_ = 0;
 
     int yaw_zero_raw_ = 460;
     int pitch_zero_raw_ = 620;
@@ -84,6 +95,7 @@ private:
     void init_display();
     void init_py32();
     void init_si12t();
+    void init_imu();
     void init_servos();
     void scs_write_byte(uint8_t id, uint8_t addr, uint8_t val);
     void scs_write_pos(uint8_t id, uint16_t pos, uint16_t time_ms, uint16_t speed);
