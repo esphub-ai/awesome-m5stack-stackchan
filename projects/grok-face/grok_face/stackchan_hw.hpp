@@ -51,7 +51,6 @@ public:
 
     // Bring up the BMI270 accelerometer. Call from the I/O task after init(); false if absent.
     bool init_imu();
-    bool imu_ok() const { return imu_ok_; }
     bool head_touch_ok() const { return si12t_ok_; }
     // Low 32 bits of the millisecond clock when a servo position was last commanded.
     uint32_t last_servo_move_ms() const { return last_servo_move_ms_; }

@@ -107,7 +107,6 @@ void MotionSense::update(float ax, float ay, float az, uint32_t now_ms, bool sup
         const float d = fabsf(ax - sx_) + fabsf(ay - sy_) + fabsf(az - sz_);
         sx_ = ax; sy_ = ay; sz_ = az;
         last_eval_ms_ = now_ms;
-        if (d > peak_jerk_) peak_jerk_ = d;
         if (d > kShakeThresholdG && (int32_t)(now_ms - shake_cooldown_until_) >= 0 &&
             (now_ms - last_peak_ms_) >= kShakeEvalMs) {
             shake_count_ = (now_ms - last_peak_ms_) < 1000 ? shake_count_ + 1 : 1;
@@ -168,8 +167,6 @@ void MotionSense::update(float ax, float ay, float az, uint32_t now_ms, bool sup
     const float dmag = fabsf(mag_ - rest_mag_);
     lift_count_ = dmag > kLiftMagDev ? lift_count_ + 1 : 0;
     if (lift_count_ >= kLiftSamples || tilt_deg_ > kTiltPickupDeg) {
-        last_pickup_dmag_ = dmag;
-        last_pickup_tilt_ = tilt_deg_;
         held_ = true;
         pending_pickup_ = true;
         rest_valid_ = false;
