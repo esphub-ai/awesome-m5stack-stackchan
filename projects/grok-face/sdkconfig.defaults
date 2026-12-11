@@ -22,3 +22,8 @@ CONFIG_BT_NIMBLE_MAX_CONNECTIONS=2
 CONFIG_BT_NIMBLE_NVS_PERSIST=n
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# Keep TLS and Wi-Fi/LwIP buffers in PSRAM. The renderer and BLE leave too little internal RAM for the
+# EspHub TLS handshake (certificate RSA verify fails with MPI_ALLOC_FAILED and the device never comes online).
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

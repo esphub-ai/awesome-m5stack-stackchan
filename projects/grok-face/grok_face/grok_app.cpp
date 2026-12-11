@@ -7,6 +7,7 @@
 
 #include "cJSON.h"
 #include "eh_agent.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -117,7 +118,7 @@ static int cmd_grok(int argc, char **argv, eh_out_t *out) {
         }
     }
     grok::ServoCommand sv = g_engine.servo_target();
-    eh_outf(out, "state=%s mood=%s shape=%s theme=%s manual=%d ble=%d yaw=%.1f pitch=%.1f fps=%.1f frame=%.1fms cpu=%.1fms dirty=%dx%d\n",
+    eh_outf(out, "state=%s mood=%s shape=%s theme=%s manual=%d ble=%d yaw=%.1f pitch=%.1f fps=%.1f frame=%.1fms cpu=%.1fms dirty=%dx%d iram_free=%uK iram_largest=%uK\n",
             grok_ble::expression_name((uint8_t)g_engine.expression()),
             g_engine.mood_name(),
             g_engine.shape_name(),
@@ -125,7 +126,9 @@ static int cmd_grok(int argc, char **argv, eh_out_t *out) {
             g_engine.manual_mode() ? 1 : 0,
             g_ble.is_connected() ? 1 : 0,
             sv.yaw_deg, sv.pitch_deg,
-            g_fps, g_frame_ms, g_cpu_ms, g_dirty_w, g_dirty_h);
+            g_fps, g_frame_ms, g_cpu_ms, g_dirty_w, g_dirty_h,
+            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+            (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     return 0;
 }
 
@@ -426,8 +429,10 @@ static void grok_render_task(void *arg) {
             g_cpu_ms = ((float)stat_cpu_us / 1000.0f) / (float)stat_frames;
             if (!logged_initial_fps) {
                 logged_initial_fps = true;
-                ESP_LOGI(TAG, "Perf: %.1f FPS (frame=%.1fms, cpu=%.1fms, dirty=%dx%d)",
-                         g_fps, g_frame_ms, g_cpu_ms, g_dirty_w, g_dirty_h);
+                ESP_LOGI(TAG, "Perf: %.1f FPS (frame=%.1fms, cpu=%.1fms, dirty=%dx%d) internal RAM free=%uK largest=%uK",
+                         g_fps, g_frame_ms, g_cpu_ms, g_dirty_w, g_dirty_h,
+                         (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                         (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
             }
             stat_window_us = end_us;
             stat_frames = 0;
