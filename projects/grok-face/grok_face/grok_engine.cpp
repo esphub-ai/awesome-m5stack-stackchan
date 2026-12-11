@@ -862,10 +862,9 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
         }
     }
 
-    float idle_sv_yaw = (!manual_mode_ && !stick_active) ? (sp_look_x_.x * 13.0f) : 0.0f;
-    float idle_sv_pitch = (!manual_mode_ && !stick_active) ? (-sp_look_y_.x * 7.0f) : 0.0f;
-    servo_cmd_.yaw_deg = clampf(servo_yaw_ + idle_sv_yaw + sv_yaw_add, -75.0f, 75.0f);
-    servo_cmd_.pitch_deg = clampf(servo_pitch_ + idle_sv_pitch + sv_pitch_add, 4.0f, 66.0f);
+    // The neck holds still unless the joystick moves it: autonomous gaze only moves the eyes.
+    servo_cmd_.yaw_deg = clampf(servo_yaw_ + sv_yaw_add, -75.0f, 75.0f);
+    servo_cmd_.pitch_deg = clampf(servo_pitch_ + sv_pitch_add, 4.0f, 66.0f);
 }
 
 RgbColor GrokFaceEngine::ambient_rgb() const {
