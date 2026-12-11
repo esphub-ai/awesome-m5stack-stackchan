@@ -302,6 +302,8 @@ GrokFaceEngine::GrokFaceEngine() {
     sp_trails_.init(0.0f, 60.0f, 14.0f);
     sp_blush_.init(0.0f, 120.0f, 16.0f);
     sp_happy_curve_.init(0.0f, 240.0f, 20.0f);
+    sp_emirror_.init(0.0f, 220.0f, 20.0f);
+    sp_dizzy_.init(0.0f, 90.0f, 14.0f);
 }
 
 GrokFaceEngine::~GrokFaceEngine() = default;
@@ -487,6 +489,9 @@ void GrokFaceEngine::set_expression(grok_ble::ExpressionId expr) {
     grok_ble::ExpressionId prev = state_;
     state_ = expr;
     idle_s_ = 0.0f;
+    mood_ = MOOD_NONE;
+    sp_emirror_.set(0.0f);
+    sp_dizzy_.set(0.0f);
 
     sp_open_l_.set(1.0f);
     sp_open_r_.set(1.0f);
@@ -616,6 +621,169 @@ void GrokFaceEngine::trigger_center_home() {
     idle_s_ = 0.0f;
 }
 
+const char *GrokFaceEngine::mood_name() const {
+    static const char *kNames[MOOD_COUNT] = {"none", "content", "grumpy", "drowsy", "dizzy", "startled"};
+    return kNames[mood_ < MOOD_COUNT ? mood_ : 0];
+}
+
+void GrokFaceEngine::spawn_heart() {
+    // Small hearts drift up and out from the top corners of the head.
+    heart_side_ = -heart_side_;
+    const float side = heart_side_;
+    for (auto &pt : particles_) {
+        if (pt.active) continue;
+        pt = {};
+        pt.active = true;
+        pt.is_heart = true;
+        pt.x = side * rand_range(0.6f, 0.82f);
+        pt.y = rand_range(-0.6f, -0.42f);
+        pt.vx = side * rand_range(0.12f, 0.3f);
+        pt.vy = rand_range(-0.6f, -0.42f);
+        pt.r = rand_range(0.12f, 0.15f);
+        pt.life = rand_range(1.4f, 1.8f);
+        pt.drag = 0.5f;
+        pt.cr = 255; pt.cg = 84; pt.cb = 134;
+        return;
+    }
+}
+
+void GrokFaceEngine::restore_state_pose() {
+    static constexpr int kPoseForState[grok_ble::EXPR_COUNT] = {0, 1, 2, 0, 1, 3, 0, 4, 5};
+    set_eye_pose(kPoseForState[state_ < grok_ble::EXPR_COUNT ? state_ : 0]);
+    const bool eyes_hidden = (state_ == grok_ble::EXPR_THINKING || state_ == grok_ble::EXPR_ALERT);
+    sp_eye_op_.set(eyes_hidden ? 0.0f : 1.0f);
+    sp_open_l_.set(1.0f);
+    sp_open_r_.set(1.0f);
+    sp_emirror_.set(0.0f);
+    sp_dizzy_.set(0.0f);
+}
+
+void GrokFaceEngine::end_mood() {
+    if (mood_ == MOOD_NONE) return;
+    mood_ = MOOD_NONE;
+    restore_state_pose();
+}
+
+void GrokFaceEngine::start_mood(Mood m, float duration_s) {
+    const bool fresh = (mood_ != m);
+    if (fresh && mood_ != MOOD_NONE) restore_state_pose();
+    mood_ = m;
+    mood_until_ = duration_s > 0.0f ? time_s_ + duration_s : -1.0f;
+    if (fresh) mood_t_ = 0.0f;
+    idle_s_ = 0.0f;
+
+    switch (m) {
+        case MOOD_CONTENT:
+            set_eye_pose(1);  // ^^ eyes + blush
+            squash(0.12f);
+            sp_y_.kick(-2.2f);
+            if (time_s_ - last_heart_t_ > 0.3f) {
+                last_heart_t_ = time_s_;
+                spawn_heart();
+                if (rand_unit() < 0.5f) spawn_heart();
+            }
+            break;
+        case MOOD_GRUMPY:
+            // Flat slits tilted inward: an annoyed glare.
+            sp_ew_.set(0.27f); sp_eh_.set(0.12f); sp_erot_.set(0.0f); sp_edy_.set(0.03f); sp_egap_.set(0.46f);
+            sp_happy_curve_.set(0.0f); sp_blush_.set(0.0f);
+            sp_emirror_.set(24.0f);
+            mood_t_ = 0.0f;  // replay the head shake on every stroke against the grain
+            squash(-0.15f);
+            break;
+        case MOOD_DROWSY:
+            break;
+        case MOOD_DIZZY:
+            sp_emirror_.set(0.0f);
+            sp_happy_curve_.set(0.0f);
+            sp_rot_.kick((rand_unit() < 0.5f ? -1.0f : 1.0f) * 240.0f);
+            squash(0.24f);
+            break;
+        case MOOD_STARTLED:
+            set_eye_pose(3);
+            mood_t_ = 0.0f;
+            sp_scale_.kick(3.5f);
+            squash(-0.3f);
+            sp_y_.kick(-6.0f);
+            trigger_blink();
+            break;
+        default:
+            break;
+    }
+}
+
+void GrokFaceEngine::apply_mood(float dt) {
+    if (mood_ == MOOD_NONE) return;
+    mood_t_ += dt;
+    if (mood_until_ >= 0.0f && time_s_ >= mood_until_) {
+        end_mood();
+        return;
+    }
+    // Fade the overlay out over its last 0.6 s.
+    const float remain = mood_until_ >= 0.0f ? clampf((mood_until_ - time_s_) / 0.6f, 0.0f, 1.0f) : 1.0f;
+
+    switch (mood_) {
+        case MOOD_CONTENT:
+            sp_happy_curve_.set(1.0f);
+            sp_blush_.set(0.95f);
+            sp_look_x_.set(0.0f);
+            sp_look_y_.set(-0.55f);
+            sp_rot_.set(sinf(mood_t_ * 3.4f) * 7.0f * remain);
+            break;
+        case MOOD_GRUMPY: {
+            sp_happy_curve_.set(0.0f);
+            sp_blush_.set(0.0f);
+            const float no_no = clampf(1.0f - mood_t_ / 0.75f, 0.0f, 1.0f);
+            sp_x_.set(sinf(mood_t_ * 24.0f) * 1.8f * no_no);
+            sp_rot_.set(sinf(mood_t_ * 24.0f) * 9.0f * no_no);
+            sp_look_x_.set(0.0f);
+            sp_look_y_.set(0.05f);
+            break;
+        }
+        case MOOD_DROWSY: {
+            const float p = clampf(drowsy_p_, 0.0f, 1.0f);
+            // Lids sink and each slow blink stays shut a little longer.
+            const float cyc = fmodf(mood_t_, 1.7f) / 1.7f;
+            const float shut_frac = lerpf(0.12f, 0.6f, p);
+            const float blink = cyc > 1.0f - shut_frac ? sinf((cyc - (1.0f - shut_frac)) / shut_frac * kPi) : 0.0f;
+            const float sink = sqrtf(p);
+            const float open = lerpf(1.0f, 0.22f, sink) * (1.0f - 0.85f * blink);
+            sp_open_l_.set(open);
+            sp_open_r_.set(open);
+            sp_edy_.set(0.09f * p);
+            sp_erot_.set(lerpf(-18.0f, 0.0f, std::min(1.0f, p * 2.0f)));
+            sp_ew_.set(lerpf(0.15f, 0.27f, sink));
+            sp_look_x_.set(0.0f);
+            sp_look_y_.set(lerpf(-0.6f, 0.3f, p));
+            sp_y_.set(0.9f * p);
+            sp_rot_.set(sinf(mood_t_ * 1.3f) * 4.0f * p);
+            sp_happy_curve_.set(0.0f);
+            sp_blush_.set(0.3f * p);
+            break;
+        }
+        case MOOD_DIZZY:
+            sp_dizzy_.set(remain);
+            sp_eye_op_.set(1.0f - remain);
+            sp_rot_.set(sinf(mood_t_ * 6.5f) * 13.0f * remain);
+            sp_x_.set(sinf(mood_t_ * 4.3f) * 1.5f * remain);
+            sp_y_.set(cosf(mood_t_ * 4.3f) * 0.5f * remain);
+            sp_happy_curve_.set(0.0f);
+            sp_blush_.set(0.0f);
+            break;
+        case MOOD_STARTLED: {
+            const float tremble = clampf(1.0f - mood_t_ / 0.6f, 0.0f, 1.0f);
+            sp_x_.set(sinf(mood_t_ * 45.0f) * 0.35f * tremble);
+            sp_look_x_.set(0.0f);
+            sp_look_y_.set(0.8f);  // looking down: "I'm off the ground!"
+            sp_happy_curve_.set(0.0f);
+            sp_blush_.set(0.15f);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void GrokFaceEngine::update(const ControlInput &in, float dt) {
     dt = clampf(dt, 0.001f, 0.05f);
     time_s_ += dt;
@@ -626,16 +794,87 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
     if (stick_active) idle_s_ = 0.0f;
     else idle_s_ += dt;
 
-    // Head touch -> joyful bounce + starburst + happy blush
-    if (in.head_touched) {
-        if (pet_timer_ <= 0.1f) {
-            sp_y_.kick(-5.0f);
-            squash(-0.22f);
-            spawn_burst(6);
+    const bool eyes_hidden = (state_ == grok_ble::EXPR_THINKING || state_ == grok_ble::EXPR_ALERT);
+
+    // A hand lands on the head -> glance up at it
+    if (in.head_touched && !prev_head_touch_ && !eyes_hidden && mood_ != MOOD_DIZZY &&
+        state_ != grok_ble::EXPR_SLEEPING) {
+        sp_look_x_.set(0.0f);
+        sp_look_y_.set(-0.9f);
+        sp_y_.kick(-2.0f);
+    }
+    prev_head_touch_ = in.head_touched;
+
+    // Quick pat -> joyful bounce + starburst + happy blush (and wake up)
+    if (in.head_tap) {
+        if (state_ == grok_ble::EXPR_SLEEPING) {
+            set_expression(grok_ble::EXPR_IDLE);
+            trigger_blink();
         }
-        pet_timer_ = 1.4f;
+        sp_y_.kick(-5.0f);
+        squash(-0.22f);
+        spawn_burst(6);
+        if (mood_ != MOOD_DIZZY) {
+            end_mood();
+            pet_timer_ = 1.4f;
+        }
     } else if (pet_timer_ > 0.0f) {
         pet_timer_ = std::max(0.0f, pet_timer_ - dt);
+    }
+
+    // Strokes: with the grain -> content purr with hearts; against it -> grumpy glare
+    if (in.head_stroke != 0) {
+        if (eyes_hidden) {
+            sp_y_.kick(-3.0f);
+            squash(-0.12f);
+        } else if (mood_ != MOOD_DIZZY) {
+            if (state_ == grok_ble::EXPR_SLEEPING) {
+                set_expression(grok_ble::EXPR_IDLE);
+                trigger_blink();
+            }
+            pet_timer_ = 0.0f;
+            if (in.head_stroke > 0) start_mood(MOOD_CONTENT, 2.8f);
+            else start_mood(MOOD_GRUMPY, 2.4f);
+        }
+    }
+
+    // A resting hand -> eyelids droop until it dozes off
+    constexpr float kDrowsyStartS = 1.2f;
+    constexpr float kDrowsyFallS = 3.3f;
+    if (in.head_hold_s > kDrowsyStartS && !eyes_hidden && state_ != grok_ble::EXPR_SLEEPING &&
+        (mood_ == MOOD_NONE || mood_ == MOOD_DROWSY || mood_ == MOOD_CONTENT)) {
+        if (mood_ != MOOD_DROWSY) start_mood(MOOD_DROWSY, -1.0f);
+        drowsy_p_ = clampf((in.head_hold_s - kDrowsyStartS) / kDrowsyFallS, 0.0f, 1.0f);
+        if (drowsy_p_ >= 1.0f) {
+            set_expression(grok_ble::EXPR_SLEEPING);
+        }
+    } else if (mood_ == MOOD_DROWSY && in.head_hold_s <= 0.0f) {
+        end_mood();
+        trigger_blink();
+        sp_y_.kick(-2.5f);
+    }
+
+    // Shaken -> dizzy spiral eyes
+    if (in.shaken) {
+        if (eyes_hidden || state_ == grok_ble::EXPR_SLEEPING) set_expression(grok_ble::EXPR_IDLE);
+        start_mood(MOOD_DIZZY, 3.0f);
+    }
+
+    // Picked up -> startled, looking down; put down -> relieved blink
+    if (in.picked_up && mood_ != MOOD_DIZZY) {
+        if (eyes_hidden) {
+            sp_scale_.kick(3.0f);
+            squash(-0.25f);
+        } else {
+            if (state_ == grok_ble::EXPR_SLEEPING) set_expression(grok_ble::EXPR_IDLE);
+            start_mood(MOOD_STARTLED, 1.9f);
+        }
+    }
+    if (in.put_down && mood_ != MOOD_DIZZY && !eyes_hidden && state_ != grok_ble::EXPR_SLEEPING) {
+        if (mood_ == MOOD_STARTLED) end_mood();
+        trigger_blink();
+        sp_y_.kick(-3.0f);
+        squash(0.14f);
     }
 
     // Quick screen tap -> bounce + look at finger + wake up if sleeping!
@@ -738,7 +977,7 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
     }
 
     // Autonomous organic glances & playful tricks in Auto mode
-    if (!manual_mode_ && !stick_active && state_ != grok_ble::EXPR_THINKING &&
+    if (!manual_mode_ && !stick_active && mood_ == MOOD_NONE && state_ != grok_ble::EXPR_THINKING &&
         state_ != grok_ble::EXPR_ALERT && state_ != grok_ble::EXPR_SLEEPING) {
         if (time_s_ >= next_look_t_) {
             if (state_ == grok_ble::EXPR_WORKING) {
@@ -781,7 +1020,9 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
     }
 
     // Petting temporary happy boost
-    if (pet_timer_ > 0.0f) {
+    if (mood_ != MOOD_NONE) {
+        apply_mood(dt);
+    } else if (pet_timer_ > 0.0f) {
         sp_happy_curve_.set(1.0f);
         sp_blush_.set(0.85f);
     } else if (state_ != grok_ble::EXPR_HAPPY && state_ != grok_ble::EXPR_CELEBRATE) {
@@ -803,6 +1044,7 @@ void GrokFaceEngine::update(const ControlInput &in, float dt) {
         sp_eye_ax_.step(h); sp_eye_ay_.step(h); sp_eye_scale_.step(h);
         sp_dots_.step(h); sp_bang_dot_.step(h); sp_badge_.step(h); sp_trails_.step(h);
         sp_blush_.step(h); sp_happy_curve_.step(h);
+        sp_emirror_.step(h); sp_dizzy_.step(h);
 
         for (int i = 0; i < kRingN * 2; ++i) {
             v_[i] += (-kMorphK * (p_[i] - t_[i]) - kMorphD * v_[i]) * h;
@@ -873,6 +1115,29 @@ RgbColor GrokFaceEngine::ambient_rgb() const {
     if (state_ == grok_ble::EXPR_ALERT) {
         float flash = 0.4f + 0.6f * fabsf(sinf(time_s_ * 6.0f));
         return {(uint8_t)(255 * flash), (uint8_t)(38 * flash), (uint8_t)(60 * flash)};
+    }
+    switch (mood_) {
+        case MOOD_CONTENT:
+            return {(uint8_t)(255 * pulse), (uint8_t)(90 * pulse), (uint8_t)(150 * pulse)};
+        case MOOD_GRUMPY: {
+            float f = 0.55f + 0.45f * fabsf(sinf(time_s_ * 4.0f));
+            return {(uint8_t)(255 * f), (uint8_t)(40 * f), (uint8_t)(20 * f)};
+        }
+        case MOOD_DIZZY: {
+            float h = time_s_ * 2.5f;
+            return {(uint8_t)(127 + 127 * sinf(h)), (uint8_t)(127 + 127 * sinf(h + 2.094f)),
+                    (uint8_t)(127 + 127 * sinf(h + 4.189f))};
+        }
+        case MOOD_STARTLED: {
+            float f = clampf(1.0f - mood_t_ / 1.2f, 0.25f, 1.0f);
+            return {(uint8_t)(255 * f), (uint8_t)(255 * f), (uint8_t)(255 * f)};
+        }
+        case MOOD_DROWSY: {
+            float f = 1.0f - 0.8f * clampf(drowsy_p_, 0.0f, 1.0f);
+            return {(uint8_t)(th.rgb_r * pulse * f), (uint8_t)(th.rgb_g * pulse * f), (uint8_t)(th.rgb_b * pulse * f)};
+        }
+        default:
+            break;
     }
     return {
         (uint8_t)clampf(th.rgb_r * pulse, 0.0f, 255.0f),
@@ -1134,7 +1399,7 @@ Rect GrokFaceEngine::prepare_frame(bool byte_swap_for_spi, bool ble_connected, b
             ep.rad = std::min(ep.hx, ep.hy);
             ep.inner_hx = std::max(0.0f, ep.hx - ep.rad);
             ep.inner_hy = std::max(0.0f, ep.hy - ep.rad);
-            float erot_rad = (sp_erot_.x + lx * 6.0f) * kDeg + base_rot;
+            float erot_rad = (sp_erot_.x + lx * 6.0f - side * sp_emirror_.x) * kDeg + base_rot;
             ep.cr = cosf(erot_rad);
             ep.sr = sinf(erot_rad);
             ep.alpha = eye_op * vis;
@@ -1161,6 +1426,75 @@ Rect GrokFaceEngine::prepare_frame(bool byte_swap_for_spi, bool ble_connected, b
         };
         setup_eye(0, -1.0f, sp_open_l_.x);
         setup_eye(1,  1.0f, sp_open_r_.x);
+    }
+
+    // 4b. Dizzy spiral eyes + orbiting sparkles
+    float dizzy = clampf(sp_dizzy_.x, 0.0f, 1.0f);
+    if (dizzy > 0.03f && !has_tumble) {
+        const float es = sp_eye_scale_.x;
+        const float ecx = sp_eye_ax_.x;
+        const float ecy = sp_eye_ay_.x + sp_edy_.x;
+        const float gap = sp_egap_.x * es;
+        const float radius = 0.19f * es * (0.55f + 0.45f * dizzy);
+        const float line_px = std::max(1.5f, 0.022f * kUnitPx * sc);
+        constexpr int kSeg = 24;
+        constexpr float kTurns = 2.4f;
+        for (int e = 0; e < 2; ++e) {
+            const float side = e == 0 ? -1.0f : 1.0f;
+            const float cxu = ecx + side * gap * 0.5f;
+            const float spin = time_s_ * 7.5f * side;
+            float prev_x = 0.0f, prev_y = 0.0f;
+            for (int i = 0; i <= kSeg; ++i) {
+                const float u = (float)i / (float)kSeg;
+                const float a = u * kTurns * kTau + spin;
+                const float r = radius * (0.08f + 0.92f * u);
+                float px, py;
+                body_to_screen(cxu + cosf(a) * r, ecy + sinf(a) * r, px, py);
+                if (i > 0) {
+                    push_capsule(prev_x, prev_y, px, py, line_px, pl.eye_r, pl.eye_g, pl.eye_b, dizzy, true);
+                }
+                prev_x = px;
+                prev_y = py;
+            }
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float a = time_s_ * 3.2f + (float)k * (kTau / 3.0f);
+            const float depth = 0.7f + 0.3f * sinf(a);
+            float px, py;
+            body_to_screen(cosf(a) * 0.62f, -1.16f + sinf(a) * 0.12f, px, py);
+            const float arm = 6.5f * depth * dizzy;
+            push_capsule(px - arm, py, px + arm, py, 1.4f, 255, 214, 70, 1.0f, true);
+            push_capsule(px, py - arm, px, py + arm, 1.4f, 255, 214, 70, 1.0f, true);
+            push_circle(px, py, 2.2f * depth * dizzy, 255, 214, 70, 1.0f);
+        }
+    }
+
+    // 4c. Grumpy anger mark beside the head
+    if (mood_ == MOOD_GRUMPY) {
+        const float env = clampf(mood_t_ / 0.12f, 0.0f, 1.0f) *
+                          (mood_until_ >= 0.0f ? clampf((mood_until_ - time_s_) / 0.4f, 0.0f, 1.0f) : 1.0f);
+        if (env > 0.02f) {
+            float mx, my;
+            body_to_screen(0.86f, -0.86f, mx, my);
+            const float s = 13.0f * (1.0f + 0.1f * sinf(time_s_ * 9.0f)) * env;
+            for (int q = 0; q < 4; ++q) {
+                const float qx = (q & 1) ? 1.0f : -1.0f;
+                const float qy = (q & 2) ? 1.0f : -1.0f;
+                // Arc of a circle centred out at the quadrant corner, facing the mark's centre.
+                const float ccx = mx + qx * 1.12f * s, ccy = my + qy * 1.12f * s;
+                const float face = atan2f(-qy, -qx);
+                constexpr int kArcSeg = 5;
+                constexpr float kHalfSpan = 0.5f;
+                float prev_x = 0.0f, prev_y = 0.0f;
+                for (int i = 0; i <= kArcSeg; ++i) {
+                    const float a = face - kHalfSpan + (2.0f * kHalfSpan) * (float)i / (float)kArcSeg;
+                    const float ax = ccx + cosf(a) * 0.9f * s, ay = ccy + sinf(a) * 0.9f * s;
+                    if (i > 0) push_capsule(prev_x, prev_y, ax, ay, 1.8f, 235, 60, 72, 1.0f, true);
+                    prev_x = ax;
+                    prev_y = ay;
+                }
+            }
+        }
     }
 
     // 5. Thinking side dots
@@ -1201,7 +1535,33 @@ Rect GrokFaceEngine::prepare_frame(bool byte_swap_for_spi, bool ble_connected, b
         float life = pt.age / pt.life;
         float px = scr_cx + pt.x * kUnitPx;
         float py = scr_cy + pt.y * kUnitPx;
-        if (pt.is_z) {
+        if (pt.is_heart) {
+            const float grow = life < 0.15f ? life / 0.15f : (life > 0.7f ? (1.0f - life) / 0.3f : 1.0f);
+            const float hs = pt.r * kUnitPx * grow;
+            if (hs > 0.8f) {
+                const float tilt = sinf(pt.age * 5.0f) * 0.25f;
+                const float ct = cosf(tilt), st = sinf(tilt);
+                auto hp = [&](float lx, float ly, float &ox, float &oy) {
+                    ox = px + (lx * ct - ly * st) * hs;
+                    oy = py + (lx * st + ly * ct) * hs;
+                };
+                // Two round lobes over a body that tapers to a point, built from rows of capsules.
+                float ax, ay, bx, by;
+                hp(-0.48f, -0.22f, ax, ay);
+                hp(0.48f, -0.22f, bx, by);
+                push_circle(ax, ay, 0.52f * hs, pt.cr, pt.cg, pt.cb, 1.0f);
+                push_circle(bx, by, 0.52f * hs, pt.cr, pt.cg, pt.cb, 1.0f);
+                constexpr float kRowR = 0.11f;
+                for (int row = 0; row < 7; ++row) {
+                    const float ly = -0.08f + row * 0.135f;
+                    const float half = 0.99f * (1.0f - (ly + 0.08f) / 0.98f) - kRowR;
+                    if (half <= 0.0f) break;
+                    hp(-half, ly, ax, ay);
+                    hp(half, ly, bx, by);
+                    push_capsule(ax, ay, bx, by, kRowR * hs + 0.5f, pt.cr, pt.cg, pt.cb, 1.0f, true);
+                }
+            }
+        } else if (pt.is_z) {
             float op = sinf(life * kPi);
             float sz = (0.11f + life * 0.11f) * kUnitPx;
             float lw = 2.4f;

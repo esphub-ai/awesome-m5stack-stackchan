@@ -1,5 +1,7 @@
 #include "stackchan_hw.hpp"
 
+#include "bmi270_config.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -35,6 +37,7 @@ static constexpr uint8_t kAddrAw9523  = 0x58;
 static constexpr uint8_t kAddrFt6336  = 0x38;
 static constexpr uint8_t kAddrSi12t   = 0x68;
 static constexpr uint8_t kAddrPy32    = 0x6F;
+static constexpr uint8_t kAddrBmi270  = 0x69;
 
 static constexpr spi_host_device_t kSpiHost = SPI3_HOST;
 static constexpr gpio_num_t kSpiMosi = GPIO_NUM_37;
@@ -326,12 +329,77 @@ void StackChanHW::init_si12t() {
         ESP_LOGW(TAG, "Si12T head touch (0x68) not found");
         return;
     }
-    // Enable normal touch mode with moderate sensitivity
-    i2c_write_reg(dev_si12t_, 0x08, 0x00);  // CTRL1
-    i2c_write_reg(dev_si12t_, 0x09, 0x07);  // CTRL2
-    i2c_write_reg(dev_si12t_, 0x02, 0x44);  // SENSITIVITY1
-    i2c_write_reg(dev_si12t_, 0x03, 0x44);  // SENSITIVITY2
+    // Same setup as m5stack/StackChan's Si12T driver (si12t_setup, low type, level 3).
+    for (uint8_t reg = 0x0A; reg <= 0x0F; ++reg) {
+        i2c_write_reg(dev_si12t_, reg, 0x00);  // all channels enabled with reference calibration
+    }
+    i2c_write_reg(dev_si12t_, 0x09, 0x0F);  // CTRL2: software reset
+    i2c_write_reg(dev_si12t_, 0x09, 0x07);  // CTRL2: run
+    i2c_write_reg(dev_si12t_, 0x08, 0x22);  // CTRL1: auto mode, FTC=01, mid/high interrupt, response 4
+    for (uint8_t reg = 0x02; reg <= 0x06; ++reg) {
+        i2c_write_reg(dev_si12t_, reg, 0x33);  // sensitivity level 3
+    }
     si12t_ok_ = true;
+}
+
+bool StackChanHW::init_imu() {
+    // BMI270 bring-up (datasheet 5.2 / Bosch SensorAPI): load the feature-engine config, then run
+    // only the accelerometer at 100 Hz, +-2 g. Every transfer is bounded, so a missing or stuck
+    // sensor just leaves imu_ok_ false.
+    auto bus = static_cast<i2c_master_bus_handle_t>(i2c_bus_);
+    if (i2c_master_probe(bus, kAddrBmi270, 50) != ESP_OK) {
+        ESP_LOGW(TAG, "BMI270 IMU (0x69) not found");
+        return false;
+    }
+    void *dev = add_i2c_dev(bus, kAddrBmi270, 400000);
+    if (!dev) return false;
+    auto fail = [&](const char *what) {
+        ESP_LOGW(TAG, "BMI270 init failed: %s", what);
+        i2c_master_bus_rm_device(static_cast<i2c_master_dev_handle_t>(dev));
+        return false;
+    };
+    uint8_t v = 0;
+    if (i2c_read_regs(dev, 0x00, &v, 1) != ESP_OK || v != 0x24) return fail("chip id");
+    i2c_write_reg(dev, 0x7E, 0xB6);  // CMD: soft reset (may NACK while resetting)
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (i2c_write_reg(dev, 0x7C, 0x00) != ESP_OK) return fail("pwr_conf");  // advanced power save off
+    vTaskDelay(pdMS_TO_TICKS(2));
+    if (i2c_write_reg(dev, 0x59, 0x00) != ESP_OK) return fail("init_ctrl");  // prepare config load
+    constexpr size_t kChunk = 32;
+    for (size_t idx = 0; idx < sizeof(kBmi270ConfigFile); idx += kChunk) {
+        const uint8_t addr[2] = {(uint8_t)((idx / 2) & 0x0F), (uint8_t)((idx / 2) >> 4)};
+        if (i2c_write_bytes(dev, 0x5B, addr, 2) != ESP_OK ||
+            i2c_write_bytes(dev, 0x5E, &kBmi270ConfigFile[idx], kChunk) != ESP_OK) {
+            return fail("config upload");
+        }
+    }
+    if (i2c_write_reg(dev, 0x59, 0x01) != ESP_OK) return fail("init_ctrl done");
+    bool ready = false;
+    for (int i = 0; i < 20 && !ready; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        ready = i2c_read_regs(dev, 0x21, &v, 1) == ESP_OK && (v & 0x0F) == 0x01;  // INTERNAL_STATUS: init ok
+    }
+    if (!ready) return fail("internal status");
+    if (i2c_write_reg(dev, 0x40, 0xA8) != ESP_OK ||  // ACC_CONF: perf mode, normal avg4, 100 Hz
+        i2c_write_reg(dev, 0x41, 0x00) != ESP_OK ||  // ACC_RANGE: +-2 g
+        i2c_write_reg(dev, 0x7D, 0x04) != ESP_OK) {  // PWR_CTRL: accelerometer on
+        return fail("accel config");
+    }
+    imu_ = dev;
+    imu_ok_ = true;
+    ESP_LOGI(TAG, "BMI270 ready");
+    return true;
+}
+
+bool StackChanHW::read_accel(float &ax, float &ay, float &az) {
+    if (!imu_ok_) return false;
+    uint8_t raw[6];
+    if (i2c_read_regs(imu_, 0x0C, raw, sizeof(raw)) != ESP_OK) return false;
+    constexpr float kLsbPerG = 16384.0f;  // +-2 g
+    ax = (float)(int16_t)(raw[0] | (raw[1] << 8)) / kLsbPerG;
+    ay = (float)(int16_t)(raw[2] | (raw[3] << 8)) / kLsbPerG;
+    az = (float)(int16_t)(raw[4] | (raw[5] << 8)) / kLsbPerG;
+    return true;
 }
 
 void StackChanHW::init_servos() {
@@ -413,13 +481,19 @@ void StackChanHW::set_servos(float yaw_deg, float pitch_deg, uint16_t time_ms) {
     yaw_raw = std::clamp(yaw_raw, 120, 880);
     pitch_raw = std::clamp(pitch_raw, 625, 895);
 
+    bool moved = false;
     if (abs(yaw_raw - last_yaw_raw_) >= 1) {
         scs_write_pos(1, (uint16_t)yaw_raw, time_ms, 0);
         last_yaw_raw_ = yaw_raw;
+        moved = true;
     }
     if (abs(pitch_raw - last_pitch_raw_) >= 1) {
         scs_write_pos(2, (uint16_t)pitch_raw, time_ms, 0);
         last_pitch_raw_ = pitch_raw;
+        moved = true;
+    }
+    if (moved) {
+        last_servo_move_ms_ = (uint32_t)(esp_timer_get_time() / 1000) + time_ms;
     }
 }
 
@@ -463,13 +537,17 @@ void StackChanHW::poll_sensors(TouchSample &out, uint8_t &battery_pct) {
         }
     }
 
-    // 2. Si12T head touch (3 output regs at 0x10..0x12)
+    // 2. Si12T head touch: OUTPUT1 packs three 2-bit pad intensities (pad 0 in bits 1:0)
     if (si12t_ok_) {
-        uint8_t sbuf[3] = {};
-        if (i2c_read_regs(dev_si12t_, 0x10, sbuf, 3) == ESP_OK) {
-            out.head_touched = ((sbuf[0] | sbuf[1] | sbuf[2]) != 0);
+        uint8_t res = 0;
+        if (i2c_read_regs(dev_si12t_, 0x10, &res, 1) == ESP_OK) {
+            for (int i = 0; i < 3; ++i) out.head_pads[i] = (res >> (i * 2)) & 0x03;
+            out.head_touched = (res & 0x3F) != 0;
         }
     }
+
+    // 2b. BMI270 acceleration (g)
+    out.accel_ok = read_accel(out.ax, out.ay, out.az);
 
     // 3. AXP2101 power button IRQ (ignore first 2.5s after boot so power-on press never re-triggers)
     int64_t now = esp_timer_get_time();
