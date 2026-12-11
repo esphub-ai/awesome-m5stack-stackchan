@@ -49,6 +49,8 @@ public:
 
     uint16_t *alloc_framebuffer();
 
+    // Bring up the BMI270 accelerometer. Call from the I/O task after init(); false if absent.
+    bool init_imu();
     bool imu_ok() const { return imu_ok_; }
     bool head_touch_ok() const { return si12t_ok_; }
     // Low 32 bits of the millisecond clock when a servo position was last commanded.
@@ -95,7 +97,7 @@ private:
     void init_display();
     void init_py32();
     void init_si12t();
-    void init_imu();
+    bool read_accel(float &ax, float &ay, float &az);
     void init_servos();
     void scs_write_byte(uint8_t id, uint8_t addr, uint8_t val);
     void scs_write_pos(uint8_t id, uint16_t pos, uint16_t time_ms, uint16_t speed);

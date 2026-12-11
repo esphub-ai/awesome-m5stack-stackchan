@@ -1193,7 +1193,7 @@ Rect GrokFaceEngine::prepare_frame(bool byte_swap_for_spi, bool ble_connected, b
 
     auto push_capsule = [&](float ax, float ay, float bx, float by, float rad,
                             uint8_t r, uint8_t g, uint8_t b, float opacity, bool front) {
-        if (rad <= 0.2f || opacity <= 0.01f || pl.capsule_count >= 176) return;
+        if (rad <= 0.2f || opacity <= 0.01f || pl.capsule_count >= 128) return;
         int x0 = std::max(0, (int)floorf(std::min(ax, bx) - rad - 1.5f));
         int x1 = std::min(kWidth - 1, (int)ceilf(std::max(ax, bx) + rad + 1.5f));
         int y0 = std::max(0, (int)floorf(std::min(ay, by) - rad - 1.5f));
@@ -1437,7 +1437,7 @@ Rect GrokFaceEngine::prepare_frame(bool byte_swap_for_spi, bool ble_connected, b
         const float gap = sp_egap_.x * es;
         const float radius = 0.19f * es * (0.55f + 0.45f * dizzy);
         const float line_px = std::max(1.5f, 0.022f * kUnitPx * sc);
-        constexpr int kSeg = 30;
+        constexpr int kSeg = 24;
         constexpr float kTurns = 2.4f;
         for (int e = 0; e < 2; ++e) {
             const float side = e == 0 ? -1.0f : 1.0f;

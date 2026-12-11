@@ -1,5 +1,7 @@
 #include "stackchan_hw.hpp"
 
+#include "bmi270_config.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -8,7 +10,6 @@
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "driver/uart.h"
-#include "bmi270.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_ili9341.h"
 #include "esp_lcd_panel_io.h"
@@ -132,11 +133,10 @@ esp_err_t StackChanHW::init() {
     set_backlight(85);
     init_py32();
     init_si12t();
-    init_imu();
     init_servos();
 
-    ESP_LOGI(TAG, "StackChan HW ready (py32=%d, si12t=%d, imu=%d, servo=%d, yaw0=%d, pitch0=%d)",
-             py32_ok_, si12t_ok_, imu_ok_, servo_ok_, yaw_zero_raw_, pitch_zero_raw_);
+    ESP_LOGI(TAG, "StackChan HW ready (py32=%d, si12t=%d, servo=%d, yaw0=%d, pitch0=%d)",
+             py32_ok_, si12t_ok_, servo_ok_, yaw_zero_raw_, pitch_zero_raw_);
     return ESP_OK;
 }
 
@@ -342,33 +342,64 @@ void StackChanHW::init_si12t() {
     si12t_ok_ = true;
 }
 
-void StackChanHW::init_imu() {
+bool StackChanHW::init_imu() {
+    // BMI270 bring-up (datasheet 5.2 / Bosch SensorAPI): load the feature-engine config, then run
+    // only the accelerometer at 100 Hz, +-2 g. Every transfer is bounded, so a missing or stuck
+    // sensor just leaves imu_ok_ false.
     auto bus = static_cast<i2c_master_bus_handle_t>(i2c_bus_);
     if (i2c_master_probe(bus, kAddrBmi270, 50) != ESP_OK) {
         ESP_LOGW(TAG, "BMI270 IMU (0x69) not found");
-        return;
+        return false;
     }
-    bmi270_driver_config_t cfg = {};
-    cfg.addr = kAddrBmi270;
-    cfg.interface = BMI270_USE_I2C;
-    cfg.i2c_bus = bus;
-    bmi270_handle_t *imu = nullptr;
-    if (bmi270_create(&cfg, &imu) != ESP_OK || imu == nullptr) {
-        ESP_LOGW(TAG, "BMI270 init failed");
-        return;
+    void *dev = add_i2c_dev(bus, kAddrBmi270, 400000);
+    if (!dev) return false;
+    auto fail = [&](const char *what) {
+        ESP_LOGW(TAG, "BMI270 init failed: %s", what);
+        i2c_master_bus_rm_device(static_cast<i2c_master_dev_handle_t>(dev));
+        return false;
+    };
+    uint8_t v = 0;
+    if (i2c_read_regs(dev, 0x00, &v, 1) != ESP_OK || v != 0x24) return fail("chip id");
+    i2c_write_reg(dev, 0x7E, 0xB6);  // CMD: soft reset (may NACK while resetting)
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (i2c_write_reg(dev, 0x7C, 0x00) != ESP_OK) return fail("pwr_conf");  // advanced power save off
+    vTaskDelay(pdMS_TO_TICKS(2));
+    if (i2c_write_reg(dev, 0x59, 0x00) != ESP_OK) return fail("init_ctrl");  // prepare config load
+    constexpr size_t kChunk = 32;
+    for (size_t idx = 0; idx < sizeof(kBmi270ConfigFile); idx += kChunk) {
+        const uint8_t addr[2] = {(uint8_t)((idx / 2) & 0x0F), (uint8_t)((idx / 2) >> 4)};
+        if (i2c_write_bytes(dev, 0x5B, addr, 2) != ESP_OK ||
+            i2c_write_bytes(dev, 0x5E, &kBmi270ConfigFile[idx], kChunk) != ESP_OK) {
+            return fail("config upload");
+        }
     }
-    bmi270_config_t run = {};
-    run.acce_odr = BMI270_ACC_ODR_100_HZ;
-    run.acce_range = BMI270_ACC_RANGE_2_G;
-    run.gyro_odr = BMI270_GYR_ODR_100_HZ;
-    run.gyro_range = BMI270_GYR_RANGE_2000_DPS;
-    if (bmi270_start(imu, &run) != ESP_OK) {
-        ESP_LOGW(TAG, "BMI270 start failed");
-        bmi270_delete(imu);
-        return;
+    if (i2c_write_reg(dev, 0x59, 0x01) != ESP_OK) return fail("init_ctrl done");
+    bool ready = false;
+    for (int i = 0; i < 20 && !ready; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        ready = i2c_read_regs(dev, 0x21, &v, 1) == ESP_OK && (v & 0x0F) == 0x01;  // INTERNAL_STATUS: init ok
     }
-    imu_ = imu;
+    if (!ready) return fail("internal status");
+    if (i2c_write_reg(dev, 0x40, 0xA8) != ESP_OK ||  // ACC_CONF: perf mode, normal avg4, 100 Hz
+        i2c_write_reg(dev, 0x41, 0x00) != ESP_OK ||  // ACC_RANGE: +-2 g
+        i2c_write_reg(dev, 0x7D, 0x04) != ESP_OK) {  // PWR_CTRL: accelerometer on
+        return fail("accel config");
+    }
+    imu_ = dev;
     imu_ok_ = true;
+    ESP_LOGI(TAG, "BMI270 ready");
+    return true;
+}
+
+bool StackChanHW::read_accel(float &ax, float &ay, float &az) {
+    if (!imu_ok_) return false;
+    uint8_t raw[6];
+    if (i2c_read_regs(imu_, 0x0C, raw, sizeof(raw)) != ESP_OK) return false;
+    constexpr float kLsbPerG = 16384.0f;  // +-2 g
+    ax = (float)(int16_t)(raw[0] | (raw[1] << 8)) / kLsbPerG;
+    ay = (float)(int16_t)(raw[2] | (raw[3] << 8)) / kLsbPerG;
+    az = (float)(int16_t)(raw[4] | (raw[5] << 8)) / kLsbPerG;
+    return true;
 }
 
 void StackChanHW::init_servos() {
@@ -516,9 +547,7 @@ void StackChanHW::poll_sensors(TouchSample &out, uint8_t &battery_pct) {
     }
 
     // 2b. BMI270 acceleration (g)
-    if (imu_ok_) {
-        out.accel_ok = bmi270_get_acce_data(static_cast<bmi270_handle_t *>(imu_), &out.ax, &out.ay, &out.az) == ESP_OK;
-    }
+    out.accel_ok = read_accel(out.ax, out.ay, out.az);
 
     // 3. AXP2101 power button IRQ (ignore first 2.5s after boot so power-on press never re-triggers)
     int64_t now = esp_timer_get_time();

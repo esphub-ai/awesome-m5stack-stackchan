@@ -18,7 +18,6 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_spi
         espressif__esp_lcd_ili9341
-        espressif__bmi270
         json
 )
 

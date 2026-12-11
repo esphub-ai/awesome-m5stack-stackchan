@@ -188,6 +188,7 @@ static void grok_io_task(void *arg) {
     while (!g_hw_ready) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    g_hw.init_imu();
     uint32_t last_contact_ms = 0;
     int msg_div = 0;
     while (true) {
@@ -444,6 +445,6 @@ static void grok_render_task(void *arg) {
 
 extern "C" void grok_face_start(void) {
     eh_cmd_register("grok", "Control Grok Face (status|next|prev|blink|nod|wiggle|home|<expr>|bootloader)", cmd_grok);
-    xTaskCreatePinnedToCore(grok_io_task, "grok_io", 6144, nullptr, 3, nullptr, 0);
+    xTaskCreatePinnedToCore(grok_io_task, "grok_io", 5120, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(grok_render_task, "grok_face", 12288, nullptr, 5, nullptr, 1);
 }

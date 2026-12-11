@@ -286,7 +286,7 @@ private:
         CircleDraw circles[40];
         int circle_count = 0;
 
-        CapsuleDraw capsules[176];
+        CapsuleDraw capsules[128];
         int capsule_count = 0;
 
         bool ble_connected = false;
