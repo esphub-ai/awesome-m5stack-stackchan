@@ -1,7 +1,7 @@
 {
   "id": "f4ab1d14-1f64-4662-8a9b-007bd0470c91",
   "name": "Grok Bot Animated Face",
-  "description": "High-FPS Grok Bot animated avatar firmware for M5Stack StackChan. Features a zero-PSRAM pipelined dirty-rect renderer with 72-point 120 Hz spring-physics jelly morphing across 16 SDF shapes, 8 color themes, 9 expressions (Idle, Happy, Working with 3D orbital trails, Thinking 3-dots, Celebrate 3D head-over-heels tumble, Surprised, Alert, Notify badge, Sleeping Zzz), single-eye protective winks, Feetech SCSCL pan/tilt neck servos that move only on joystick input, 12-LED RGB mood lighting, head petting on the Si12T 3-pad touch strip (a pat bounces, a stroke with the grain brings ^^ eyes, blush and floating hearts, a stroke against it gets an angry glare and anger mark, a resting hand makes it doze off), BMI270 motion reactions (shake for dizzy spiral eyes, pick it up and it looks down startled), FT6336 touchscreen reactions, AXP2101 power-key controls (short press toggles sleep, 1s hold gracefully shuts down), EspHub CLI (`grok`), and NimBLE GATT peripheral (`StackChan-Grok`) paired with the M5Stack AtomS3R BLE Joystick Remote.",
+  "description": "High-FPS Grok Bot animated avatar firmware for M5Stack StackChan. Features a zero-PSRAM pipelined dirty-rect renderer with 72-point 120 Hz spring-physics jelly morphing across 16 SDF shapes, 8 color themes, 9 expressions (Idle, Happy, Working with 3D orbital trails, Thinking 3-dots, Celebrate 3D head-over-heels tumble, Surprised, Alert, Notify badge, Sleeping Zzz), single-eye protective winks, Feetech SCSCL pan/tilt neck servos that move only on joystick input, 12-LED RGB mood lighting, head petting on the Si12T 3-pad touch strip (a pat bounces, a stroke with the grain brings ^^ eyes, blush and floating hearts, a stroke against it gets an angry glare and anger mark, a resting hand makes it doze off), BMI270 motion reactions (shake for dizzy spiral eyes, pick it up and it looks down startled, set it down for a relieved blink), FT6336 touchscreen reactions (a tap bounces, a held finger is followed by the eyes), AXP2101 power-key controls (short press toggles sleep, 1s hold gracefully shuts down), EspHub CLI (`grok`), and NimBLE GATT peripheral (`StackChan-Grok`) paired with the M5Stack AtomS3R BLE Joystick Remote.",
   "boards": [
     "m5stack/stackchan"
   ],
@@ -23,6 +23,15 @@
     },
     {
       "file": "images/notify.png"
+    },
+    {
+      "file": "images/content.png"
+    },
+    {
+      "file": "images/grumpy.png"
+    },
+    {
+      "file": "images/dizzy.png"
     }
   ]
 }
