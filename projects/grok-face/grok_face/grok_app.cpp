@@ -1,13 +1,9 @@
 #include "grok_app.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 
-#include "cJSON.h"
 #include "eh_agent.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -43,8 +39,8 @@ static volatile uint8_t g_target_rgb_r = 20;
 static volatile uint8_t g_target_rgb_g = 60;
 static volatile uint8_t g_target_rgb_b = 120;
 
-// Head strokes toward pad 2 count as "with the grain" (forehead to the back of the head).
-static constexpr int kGrainSign = 1;
+// On the hardware, a stroke from the forehead to the back of the head ("with the grain") moves toward pad 0.
+static constexpr int kGrainSign = -1;
 
 // Touch / motion gestures: recognised on Core 0, handed to the renderer as event counters.
 static grok::HeadPetTracker g_head;
@@ -56,16 +52,6 @@ static volatile uint32_t g_evt_shake = 0;
 static volatile uint32_t g_evt_pickup = 0;
 static volatile uint32_t g_evt_putdown = 0;
 static volatile float g_head_hold_s = 0.0f;
-static uint32_t g_sim_hold_start_ms = 0;
-static uint32_t g_sim_hold_until_ms = 0;
-static uint8_t g_last_pads[3] = {0, 0, 0};
-
-// Real-time performance telemetry (updated every 1s)
-static volatile float g_fps = 0.0f;
-static volatile float g_frame_ms = 0.0f;
-static volatile float g_cpu_ms = 0.0f;
-static volatile int g_dirty_w = 320;
-static volatile int g_dirty_h = 240;
 
 static int cmd_grok(int argc, char **argv, eh_out_t *out) {
     if (argc >= 2) {
@@ -118,71 +104,15 @@ static int cmd_grok(int argc, char **argv, eh_out_t *out) {
         }
     }
     grok::ServoCommand sv = g_engine.servo_target();
-    eh_outf(out, "state=%s mood=%s shape=%s theme=%s manual=%d ble=%d yaw=%.1f pitch=%.1f fps=%.1f frame=%.1fms cpu=%.1fms dirty=%dx%d iram_free=%uK iram_largest=%uK\n",
+    eh_outf(out, "state=%s mood=%s shape=%s theme=%s manual=%d ble=%d yaw=%.1f pitch=%.1f\n",
             grok_ble::expression_name((uint8_t)g_engine.expression()),
             g_engine.mood_name(),
             g_engine.shape_name(),
             g_engine.theme_name(),
             g_engine.manual_mode() ? 1 : 0,
             g_ble.is_connected() ? 1 : 0,
-            sv.yaw_deg, sv.pitch_deg,
-            g_fps, g_frame_ms, g_cpu_ms, g_dirty_w, g_dirty_h,
-            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-            (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+            sv.yaw_deg, sv.pitch_deg);
     return 0;
-}
-
-static void log_sense(uint32_t now_ms) {
-    ESP_LOGI(TAG,
-             "sense: head=%d pads=%u/%u/%u pos=%d hold=%.1fs imu=%d |a|=%.3fg rest=%d rest|a|=%.3fg tilt=%.1f held=%d "
-             "peak100ms=%.2fg servo_idle_ms=%ld mood=%s expr=%s",
-             g_head.touched() ? 1 : 0, g_last_pads[0], g_last_pads[1], g_last_pads[2], g_head.position(),
-             (double)g_head.hold_s(now_ms), g_hw.imu_ok() ? 1 : 0, (double)g_motion.magnitude(),
-             g_motion.rest_valid() ? 1 : 0, (double)g_motion.rest_magnitude(), (double)g_motion.tilt_deg(),
-             g_motion.held() ? 1 : 0, (double)g_motion.peak_jerk(), (long)(int32_t)(now_ms - g_hw.last_servo_move_ms()),
-             g_engine.mood_name(), grok_ble::expression_name((uint8_t)g_engine.expression()));
-    g_motion.reset_peak();
-}
-
-// EspHub messages ({"grok": "<cmd>"}) for remote testing: "sense" logs the sensors, the others
-// replay a gesture as if it had been felt: stroke_with, stroke_against, tap, hold (+ "seconds"),
-// shake, pickup, putdown.
-static void poll_messages(uint32_t now_ms) {
-    char *raw = eh_message_receive();
-    if (!raw) return;
-    cJSON *root = cJSON_Parse(raw);
-    free(raw);
-    if (!root) return;
-    const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
-    const char *cmd = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(payload, "grok"));
-    if (cmd) {
-        bool known = true;
-        if (strcmp(cmd, "sense") == 0) {
-            log_sense(now_ms);
-        } else if (strcmp(cmd, "stroke_with") == 0) {
-            g_evt_stroke_with = g_evt_stroke_with + 1;
-        } else if (strcmp(cmd, "stroke_against") == 0) {
-            g_evt_stroke_against = g_evt_stroke_against + 1;
-        } else if (strcmp(cmd, "tap") == 0) {
-            g_evt_tap = g_evt_tap + 1;
-        } else if (strcmp(cmd, "hold") == 0) {
-            const cJSON *secs = cJSON_GetObjectItemCaseSensitive(payload, "seconds");
-            float s = cJSON_IsNumber(secs) ? (float)secs->valuedouble : 6.0f;
-            s = std::min(std::max(s, 0.5f), 20.0f);
-            g_sim_hold_start_ms = now_ms;
-            g_sim_hold_until_ms = now_ms + (uint32_t)(s * 1000.0f);
-        } else if (strcmp(cmd, "shake") == 0) {
-            g_evt_shake = g_evt_shake + 1;
-        } else if (strcmp(cmd, "pickup") == 0) {
-            g_evt_pickup = g_evt_pickup + 1;
-        } else if (strcmp(cmd, "putdown") == 0) {
-            g_evt_putdown = g_evt_putdown + 1;
-        } else {
-            known = false;
-        }
-        ESP_LOGI(TAG, "message grok=%s%s", cmd, known ? "" : " (unknown)");
-    }
-    cJSON_Delete(root);
 }
 
 // Core 0 background I/O task: keeps all slow I2C (FT6336, Si12T, BMI270, AXP2101, PY32 RGB) off the render critical path!
@@ -193,7 +123,6 @@ static void grok_io_task(void *arg) {
     }
     g_hw.init_imu();
     uint32_t last_contact_ms = 0;
-    int msg_div = 0;
     while (true) {
         grok::TouchSample touch = {};
         uint8_t bat = g_battery_pct;
@@ -205,23 +134,13 @@ static void grok_io_task(void *arg) {
         g_battery_pct = bat;
 
         // Head strip gestures
-        memcpy(g_last_pads, touch.head_pads, sizeof(g_last_pads));
         g_head.update(touch.head_pads, now_ms);
-        const bool sim_hold = (int32_t)(g_sim_hold_until_ms - now_ms) > 0;
-        g_touch_head = g_head.touched() || sim_hold;
-        g_head_hold_s = sim_hold ? (float)(now_ms - g_sim_hold_start_ms) / 1000.0f : g_head.hold_s(now_ms);
+        g_touch_head = g_head.touched();
+        g_head_hold_s = g_head.hold_s(now_ms);
         const int swipe = g_head.take_swipe();
-        if (swipe != 0) {
-            const bool with_grain = swipe * kGrainSign > 0;
-            if (with_grain) g_evt_stroke_with = g_evt_stroke_with + 1;
-            else g_evt_stroke_against = g_evt_stroke_against + 1;
-            ESP_LOGI(TAG, "head stroke toward pad %d (%s)", swipe > 0 ? 2 : 0,
-                     with_grain ? "with the grain" : "against the grain");
-        }
-        if (g_head.take_tap()) {
-            g_evt_tap = g_evt_tap + 1;
-            ESP_LOGI(TAG, "head tap");
-        }
+        if (swipe * kGrainSign > 0) g_evt_stroke_with = g_evt_stroke_with + 1;
+        else if (swipe != 0) g_evt_stroke_against = g_evt_stroke_against + 1;
+        if (g_head.take_tap()) g_evt_tap = g_evt_tap + 1;
 
         // Shake / pick-up / put-down
         if (touch.accel_ok) {
@@ -229,24 +148,9 @@ static void grok_io_task(void *arg) {
             const bool suppress = (now_ms - last_contact_ms) < 400;
             const bool servo_moving = (int32_t)(now_ms - g_hw.last_servo_move_ms()) < 500;
             g_motion.update(touch.ax, touch.ay, touch.az, now_ms, suppress, servo_moving);
-            if (g_motion.take_shake()) {
-                g_evt_shake = g_evt_shake + 1;
-                ESP_LOGI(TAG, "shake");
-            }
-            if (g_motion.take_pickup()) {
-                g_evt_pickup = g_evt_pickup + 1;
-                ESP_LOGI(TAG, "picked up (dmag=%.2fg tilt=%.0fdeg)", (double)g_motion.last_pickup_dmag(),
-                         (double)g_motion.last_pickup_tilt());
-            }
-            if (g_motion.take_putdown()) {
-                g_evt_putdown = g_evt_putdown + 1;
-                ESP_LOGI(TAG, "put down");
-            }
-        }
-
-        if (++msg_div >= 8) {  // ~5 Hz
-            msg_div = 0;
-            poll_messages(now_ms);
+            if (g_motion.take_shake()) g_evt_shake = g_evt_shake + 1;
+            if (g_motion.take_pickup()) g_evt_pickup = g_evt_pickup + 1;
+            if (g_motion.take_putdown()) g_evt_putdown = g_evt_putdown + 1;
         }
 
         if (touch.power_long_press || g_req_poweroff) {
@@ -261,16 +165,8 @@ static void grok_io_task(void *arg) {
     }
 }
 
-struct StripeRenderCtx {
-    grok::GrokFaceEngine *engine;
-    int64_t cpu_us_accum;
-};
-
 static void render_stripe_cb(uint16_t *dst, int x0, int y0, int w, int rows, void *p) {
-    auto *ctx = static_cast<StripeRenderCtx *>(p);
-    int64_t t0 = esp_timer_get_time();
-    ctx->engine->render_stripe(dst, x0, y0, w, rows);
-    ctx->cpu_us_accum += (esp_timer_get_time() - t0);
+    static_cast<grok::GrokFaceEngine *>(p)->render_stripe(dst, x0, y0, w, rows);
 }
 
 static void grok_render_task(void *arg) {
@@ -286,11 +182,6 @@ static void grok_render_task(void *arg) {
     int64_t last_servo_us = 0;
     uint8_t last_sent_expr = 0xFF;
     uint32_t seen_with = 0, seen_against = 0, seen_tap = 0, seen_shake = 0, seen_pickup = 0, seen_putdown = 0;
-
-    int64_t stat_window_us = prev_us;
-    int stat_frames = 0;
-    int64_t stat_cpu_us = 0;
-    bool logged_initial_fps = false;
 
     while (true) {
         int64_t now_us = esp_timer_get_time();
@@ -379,18 +270,9 @@ static void grok_render_task(void *arg) {
         }
 
         // 4. Step physics + plan frame + pipelined dirty-rect internal-DMA stripe render (overlapped with SPI DMA!)
-        int64_t t_cpu0 = esp_timer_get_time();
         g_engine.update(in, dt);
         grok::Rect dirty = g_engine.prepare_frame(true, in.ble_connected, eh_connected());
-        int64_t prep_us = esp_timer_get_time() - t_cpu0;
-
-        StripeRenderCtx rctx{&g_engine, prep_us};
-        g_hw.flush_rect_pipelined(dirty.x0, dirty.y0, dirty.x1, dirty.y1, render_stripe_cb, &rctx);
-
-        g_dirty_w = dirty.x1 - dirty.x0;
-        g_dirty_h = dirty.y1 - dirty.y0;
-        stat_cpu_us += rctx.cpu_us_accum;
-        stat_frames++;
+        g_hw.flush_rect_pipelined(dirty.x0, dirty.y0, dirty.x1, dirty.y1, render_stripe_cb, &g_engine);
 
         // 5. Update servos at 50 Hz (non-blocking UART TX FIFO) & publish RGB target to Core 0
         grok::ServoCommand sv = g_engine.servo_target();
@@ -420,25 +302,7 @@ static void grok_render_task(void *arg) {
             g_ble.notify_status(st);
         }
 
-        // 7. Rolling 1-second FPS telemetry
         int64_t end_us = esp_timer_get_time();
-        if (end_us - stat_window_us >= 1000000LL) {
-            float win_s = (float)(end_us - stat_window_us) / 1000000.0f;
-            g_fps = (float)stat_frames / win_s;
-            g_frame_ms = (win_s * 1000.0f) / (float)stat_frames;
-            g_cpu_ms = ((float)stat_cpu_us / 1000.0f) / (float)stat_frames;
-            if (!logged_initial_fps) {
-                logged_initial_fps = true;
-                ESP_LOGI(TAG, "Perf: %.1f FPS (frame=%.1fms, cpu=%.1fms, dirty=%dx%d) internal RAM free=%uK largest=%uK",
-                         g_fps, g_frame_ms, g_cpu_ms, g_dirty_w, g_dirty_h,
-                         (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-                         (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
-            }
-            stat_window_us = end_us;
-            stat_frames = 0;
-            stat_cpu_us = 0;
-        }
-
         // Keep IDLE1 fed if dirty rect was unusually tiny; otherwise SPI DMA semaphore already yields Core 1!
         if ((end_us - now_us) < 4000LL) {
             vTaskDelay(1);
